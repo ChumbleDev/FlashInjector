@@ -1,0 +1,37 @@
+# Rust
+target/
+
+# C/C++ and CMake
+build/
+out/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+
+# Extension
+node_modules/
+dist/
+*.crx
+*.xpi
+*.pem
+
+# Adobe Flash binaries must never be committed
+*.ocx
+*.plugin
+libpepflashplayer.so
+pepflashplayer*
+NPSWF*
+
+# Editors and OS
+.vs/
+.vscode/
+Thumbs.db
+.DS_Store
+
+# Logs and local settings
+*.log
+.env
