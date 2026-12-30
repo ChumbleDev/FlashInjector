@@ -1,5 +1,5 @@
 {
-  "name": "org.cleanflash.flash_player",
+  "name": "org.flashinjector.host",
   "description": "Flash Player Native Messaging Host",
   "path": "/usr/local/bin/flash-player-host",
   "type": "stdio",

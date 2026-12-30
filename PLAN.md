@@ -111,9 +111,19 @@ Known issues inherited from upstream:
 - `rustls-platform-verifier` is replaced by darktohka's fork. On Windows it ignores the
   system certificate store (bundled Mozilla roots only) and does no OS revocation check.
 - There is no `LICENSE` file, only `license = "MIT"` in `Cargo.toml`.
-- The extension name, ID and native host name (`org.cleanflash.flash_player`) are still
-  upstream's, so it would collide with an installed Clean Flash extension.
+- The extension ID is still upstream's, so Chrome cannot load both extensions at once. The
+  native host name is now `org.flashinjector.host`.
 - Upstream's build workflow was left out because it downloads and packages Flash binaries.
+
+## Trying it in Chrome
+
+1. `cargo build --release -p player-web`
+2. `.\scripts\install-chrome.ps1`
+3. In `chrome://extensions`, turn on Developer mode and load `web-extension/` unpacked.
+4. `python -m http.server 8765 --bind 127.0.0.1 --directory test`, then open
+   `http://127.0.0.1:8765/logo.html` (needs a `test/test.swf`).
+
+The extension replaces Flash on every site. Per-site opt-in is not built yet.
 
 ## Other plugins
 

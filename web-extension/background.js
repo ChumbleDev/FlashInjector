@@ -19,7 +19,7 @@
 
 "use strict";
 
-const NATIVE_HOST_NAME = "org.cleanflash.flash_player";
+const NATIVE_HOST_NAME = "org.flashinjector.host";
 
 /**
  * Background-global unique connection ID counter.

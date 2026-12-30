@@ -21,6 +21,10 @@ use std::sync::Arc;
 /// 3. If the chosen path does not point to an existing file, scan the
 ///    current working directory for the first entry whose name contains
 ///    `pepflashplayer` (case-insensitive) and use that instead.
+/// 4. On Windows, the plugin installed under `System32\Macromed\Flash`.
+///
+/// A DLL built for another architecture than this process is skipped on
+/// Windows, since it could never be loaded.
 ///
 /// The returned string is canonicalized when possible.
 pub fn resolve_plugin_path() -> String {
@@ -34,7 +38,7 @@ pub fn resolve_plugin_path() -> String {
     let candidate = std::env::var("FLASH_PLUGIN_PATH").unwrap_or_else(|_| default_name.into());
 
     // If the candidate already exists, canonicalize and return it.
-    if std::path::Path::new(&candidate).exists() {
+    if is_loadable(Path::new(&candidate)) {
         return std::fs::canonicalize(&candidate)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or(candidate);
@@ -54,6 +58,7 @@ pub fn resolve_plugin_path() -> String {
                     .contains("pepflashplayer")
             })
             .map(|e| e.path())
+            .filter(|p| is_loadable(p))
             .collect();
 
         matches.sort_by(|a, b| {
@@ -69,8 +74,73 @@ pub fn resolve_plugin_path() -> String {
         }
     }
 
+    #[cfg(windows)]
+    if let Some(path) = installed_plugin() {
+        return path.to_string_lossy().into_owned();
+    }
+
     // Fall back to the candidate as-is (load_plugin will report the error).
     candidate
+}
+
+#[cfg(not(windows))]
+fn is_loadable(path: &Path) -> bool {
+    path.exists()
+}
+
+/// True if `path` is a DLL built for the architecture of this process.
+#[cfg(windows)]
+fn is_loadable(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let machine = || -> std::io::Result<u16> {
+        let mut file = std::fs::File::open(path)?;
+        let mut offset = [0u8; 4];
+        file.seek(SeekFrom::Start(0x3c))?;
+        file.read_exact(&mut offset)?;
+        // "PE\0\0" signature, then the machine field.
+        let mut header = [0u8; 6];
+        file.seek(SeekFrom::Start(u32::from_le_bytes(offset).into()))?;
+        file.read_exact(&mut header)?;
+        Ok(u16::from_le_bytes([header[4], header[5]]))
+    };
+    let wanted = if cfg!(target_arch = "x86_64") {
+        0x8664
+    } else if cfg!(target_arch = "aarch64") {
+        0xaa64
+    } else {
+        0x014c
+    };
+    matches!(machine(), Ok(m) if m == wanted)
+}
+
+/// The installed Pepper Flash plugin, if any. Windows redirects `System32`
+/// to `SysWOW64` for 32-bit processes, so this finds the matching build.
+#[cfg(windows)]
+fn installed_plugin() -> Option<std::path::PathBuf> {
+    let windir = std::env::var_os("WINDIR")?;
+    let dir = Path::new(&windir).join(r"System32\Macromed\Flash");
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("pepflashplayer"))
+                && is_loadable(p)
+        })
+        .max()
+}
+
+#[cfg(all(test, windows))]
+mod plugin_path_tests {
+    use super::is_loadable;
+
+    #[test]
+    fn loadable_means_matching_architecture() {
+        assert!(is_loadable(&std::env::current_exe().unwrap()));
+        assert!(!is_loadable(std::path::Path::new("Cargo.toml")));
+    }
 }
 
 /// Shared frame buffer for incremental texture updates.

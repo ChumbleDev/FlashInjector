@@ -22,7 +22,7 @@ if [[ ! -x "$HOST_BIN" ]]; then
   exit 1
 fi
 
-HOST_NAME="org.cleanflash.flash_player"
+HOST_NAME="org.flashinjector.host"
 
 # ---- Firefox ----
 FIREFOX_DIR="$HOME/.mozilla/native-messaging-hosts"
