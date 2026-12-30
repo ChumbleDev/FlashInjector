@@ -35,3 +35,16 @@ Thumbs.db
 # Logs and local settings
 *.log
 .env
+
+# From upstream (clean-flash-browser-extension)
+airsdk.dev
+test1
+chrome
+target
+*.so
+*.key
+*.zst
+*.so
+.cxx
+build
+proot-build
