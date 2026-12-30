@@ -139,8 +139,6 @@ The extension replaces Flash on every site. Per-site opt-in is not built yet.
 - 32-bit DLLs run in a second host, `flash-player-host32.exe`; the 64-bit host passes messages
   to it, so the browser needs no second registration. `scripts/build-host.ps1` builds both.
 - TLS uses `ring` instead of `aws-lc`, which needs NASM to build for 32-bit Windows.
-- Open problem: in automated Edge tests, PPAPI Flash often ignores hover and clicks on buttons
-  (typing works). NPAPI mostly passes. Cause not found.
 
 ## NPAPI status
 
