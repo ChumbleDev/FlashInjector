@@ -632,3 +632,43 @@ function bindTooltips() {
 }
 
 bindTooltips();
+
+// ---- Flash version ----
+
+(function () {
+  const select = document.getElementById("flashVersion");
+  const input = document.getElementById("flashPluginPath");
+  const status = document.getElementById("flashVersionStatus");
+  let chosen = "";
+
+  function choose(path) {
+    chosen = path;
+    input.value = path;
+    select.value = [...select.options].some((o) => o.value === path) ? path : "";
+    chrome.storage.local.set({ flashPluginPath: path });
+  }
+
+  select.addEventListener("change", () => choose(select.value));
+  input.addEventListener("change", () => choose(input.value.trim().replace(/^"|"$/g, "")));
+
+  chrome.storage.local.get({ flashPluginPath: "" }, (items) => {
+    chosen = items.flashPluginPath;
+    input.value = chosen;
+    chrome.runtime.sendMessage({ type: "listPlugins" }, (reply) => {
+      if (!reply || reply.error) {
+        status.textContent = "Could not list versions: " + (reply ? reply.error : "no reply");
+        return;
+      }
+      for (const p of reply.plugins) {
+        const option = new Option(
+          `${p.version || "unknown"} ${p.api.toUpperCase()} ${p.arch}` +
+            (p.usable ? "" : " (not supported yet)"),
+          p.path);
+        option.disabled = !p.usable;
+        option.title = p.path;
+        select.add(option);
+      }
+      select.value = [...select.options].some((o) => o.value === chosen) ? chosen : "";
+    });
+  });
+})();

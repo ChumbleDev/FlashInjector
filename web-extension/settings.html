@@ -8,7 +8,7 @@
 </head>
 <body>
   <div class="settings-container">
-    <h1>Clean Flash Player</h1>
+    <h1>FlashInjector</h1>
     <p class="reload-notice">Changes will take effect on next page reload.</p>
 
     <!-- Tab bar -->
@@ -20,6 +20,21 @@
 
     <!-- ============ General tab ============ -->
     <div class="tab-content active" id="tab-general">
+
+      <section class="settings-group">
+        <h2>Flash version</h2>
+        <div class="setting-row">
+          <select id="flashVersion" style="width:100%">
+            <option value="">Automatic (newest installed)</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <input type="text" id="flashPluginPath" style="width:100%"
+                 placeholder="Or a full path to a pepflashplayer DLL">
+        </div>
+        <p class="reload-notice" id="flashVersionStatus">Put extra versions in %LOCALAPPDATA%\FlashInjector\plugins</p>
+        <p class="reload-notice"><a href="player.html" target="_blank">Open the FlashInjector player</a></p>
+      </section>
 
       <!-- Compatibility -->
       <section class="settings-group">

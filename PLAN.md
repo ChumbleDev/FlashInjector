@@ -125,15 +125,37 @@ Known issues inherited from upstream:
 
 The extension replaces Flash on every site. Per-site opt-in is not built yet.
 
+## Player and versions
+
+- Type `flashinjector`, press Tab in the address bar, then enter a `.swf` address or path. The
+  settings popup also links to the player. Chrome does not let an extension define a
+  `flashinjector://` address.
+- Settings lists the Flash DLLs it finds, plus any in `%LOCALAPPDATA%\FlashInjector\plugins`,
+  and takes a full path. That choice wins over `FLASH_PLUGIN_PATH`, which wins over the newest
+  installed.
+- Only PPAPI DLLs matching the host (64-bit) can be chosen. 32-bit ones need a 32-bit host,
+  which needs the `i686-pc-windows-msvc` Rust target.
+
 ## Other plugins
 
 The existing host speaks PPAPI. Silverlight, Java applets and Shockwave were not PPAPI
 plugins: they used NPAPI (or ActiveX). Supporting them needs a second host that implements
 NPAPI, sharing the extension, transport, settings and sandbox.
 
+`crates/npapi-host` is a first version. `npapi-shot` loads the installed 64-bit NPAPI Flash and
+draws a SWF to a picture:
+
+```powershell
+cargo run --release -p npapi-host --bin npapi-shot -- "$env:WINDIR\System32\Macromed\Flash\NPSWF64_34_0_0_330.dll" test\test.swf shot.bmp
+```
+
+It is not connected to the extension, and has no input, audio control, URL loading or
+scripting. Silverlight is installed on the development machine but is 32-bit only. Shockwave,
+Authorware and Java are not installed, so none of those four has been tried.
+
 ```
 extension ── common protocol ──┬─ PPAPI host (exists) ── Flash
-                               └─ NPAPI host (to write) ── Flash, Shockwave, Silverlight, Java
+                               └─ NPAPI host (started) ── Flash, Shockwave, Silverlight, Java
 ```
 
 - The sandbox belongs to the host process, so build it once for both hosts.

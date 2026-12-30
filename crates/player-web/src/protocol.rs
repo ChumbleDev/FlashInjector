@@ -498,6 +498,19 @@ impl<'a> HostMessage<'a> {
     }
 }
 
+/// Send one small, unchunked JSON message (used for replies that are not
+/// part of a Flash instance, such as the plugin list).
+pub fn send_json(value: &serde_json::Value) -> io::Result<()> {
+    let payload = value.to_string().into_bytes();
+    let saved = SAVED_STDOUT
+        .get()
+        .expect("init_saved_handles was not called");
+    let mut handle = saved.lock();
+    handle.write_all(&(payload.len() as u32).to_ne_bytes())?;
+    handle.write_all(&payload)?;
+    handle.flush()
+}
+
 // -----------------------------------------------------------------------
 // Chunked sending
 // -----------------------------------------------------------------------

@@ -160,12 +160,36 @@ chrome.runtime.onConnect.addListener((port) => {
   const bgId = _nextBgId++;
   let nativePort = null;
 
+  let closed = false;
+  // "start" has to wait for storage, so handle messages strictly in order.
+  let queue = Promise.resolve();
   port.onMessage.addListener((msg) => {
+    queue = queue.then(() => handleMessage(msg)).catch((e) => console.error(e));
+  });
+
+  async function handleMessage(msg) {
+    if (closed) return;
     if (msg.type === "start") {
+      // Only our player page and local pages may open local files.
+      const senderUrl = (port.sender && port.sender.url) || "";
+      if (/^file:/i.test(msg.url) &&
+          !senderUrl.startsWith(chrome.runtime.getURL("")) &&
+          !senderUrl.startsWith("file:")) {
+        port.postMessage({ error: "Web pages cannot open local files." });
+        return;
+      }
+
+      // Read the chosen plugin here: the host loads this DLL, so its path
+      // must never come from a page or content script.
+      const { flashPluginPath } = await chrome.storage.local.get({ flashPluginPath: "" });
+
       instances.set(bgId, port);
 
       // Detect incognito mode from the sender tab.
       const incognito = !!(port.sender && port.sender.tab && port.sender.tab.incognito);
+
+      // The tab may have gone away while storage was being read.
+      if (closed) return;
 
       // Create a native host for this instance and send the open command.
       nativePort = createNativePort(bgId, port);
@@ -185,7 +209,7 @@ chrome.runtime.onConnect.addListener((port) => {
         isPageVisible: msg.isPageVisible,
         width: msg.width,
         height: msg.height,
-        settings: msg.settings || {},
+        settings: { ...(msg.settings || {}), flashPluginPath },
         urlRewriterCallbackId: msg.urlRewriterCallbackId || undefined,
       });
 
@@ -210,9 +234,10 @@ chrome.runtime.onConnect.addListener((port) => {
         nativePort.postMessage(msg);
       }
     }
-  });
+  }
 
   port.onDisconnect.addListener(() => {
+    closed = true;
     instances.delete(bgId);
     // Close the native host for this connection.
     if (nativePort) {
@@ -234,7 +259,36 @@ chrome.runtime.onConnect.addListener((port) => {
 // response headers received by the native HTTP client.
 // ---------------------------------------------------------------------------
 
+/** Ask a short-lived native host which Flash plugins are installed. */
+function listPlugins(sendResponse) {
+  const host = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+  let done = false;
+  const finish = (reply) => {
+    if (done) return;
+    done = true;
+    sendResponse(reply);
+    host.disconnect();
+  };
+  host.onMessage.addListener((m) => {
+    if (m.plugins) finish({ plugins: m.plugins });
+  });
+  host.onDisconnect.addListener(() => {
+    finish({ error: chrome.runtime.lastError?.message || "Native host exited" });
+  });
+  host.postMessage({ type: "listPlugins" });
+}
+
+// "flashinjector" in the address bar opens the built-in player.
+chrome.omnibox.onInputEntered.addListener((text) => {
+  const query = text.trim() ? "?src=" + encodeURIComponent(text.trim()) : "";
+  chrome.tabs.create({ url: chrome.runtime.getURL("player.html" + query) });
+});
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg.type === "listPlugins") {
+    listPlugins(sendResponse);
+    return true;
+  }
   if (msg.type === "openSettings") {
     // Open the extension popup/settings page.
     chrome.action.openPopup().catch(() => {

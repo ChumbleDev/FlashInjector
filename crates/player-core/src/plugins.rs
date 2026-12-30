@@ -1,0 +1,145 @@
+//! Finding installed Flash plugins and reading their version and architecture.
+
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// A Flash plugin DLL found on this machine.
+#[derive(Debug, Clone)]
+pub struct PluginInfo {
+    pub path: PathBuf,
+    /// `"ppapi"` or `"npapi"`.
+    pub api: &'static str,
+    /// Dotted file version, or empty if the DLL carries none.
+    pub version: String,
+    /// `"x64"`, `"x86"`, `"arm64"` or `"unknown"`.
+    pub arch: &'static str,
+    /// Whether this process can load it (PPAPI and matching architecture).
+    pub usable: bool,
+}
+
+const HOST_ARCH: &str = if cfg!(target_arch = "x86_64") {
+    "x64"
+} else if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "x86"
+};
+
+/// The CPU architecture a Windows DLL or EXE was built for.
+pub fn pe_arch(path: &Path) -> Option<&'static str> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut offset = [0u8; 4];
+    file.seek(SeekFrom::Start(0x3c)).ok()?;
+    file.read_exact(&mut offset).ok()?;
+    // "PE\0\0" signature, then the machine field.
+    let mut header = [0u8; 6];
+    file.seek(SeekFrom::Start(u32::from_le_bytes(offset).into())).ok()?;
+    file.read_exact(&mut header).ok()?;
+    if &header[..4] != b"PE\0\0" {
+        return None;
+    }
+    Some(match u16::from_le_bytes([header[4], header[5]]) {
+        0x8664 => "x64",
+        0x014c => "x86",
+        0xaa64 => "arm64",
+        _ => "unknown",
+    })
+}
+
+/// Reads the version from the DLL's `VS_FIXEDFILEINFO` resource.
+fn file_version(path: &Path) -> Option<String> {
+    let data = std::fs::read(path).ok()?;
+    // Signature 0xFEEF04BD followed by the structure version 1.0.
+    let marker = [0xbd, 0x04, 0xef, 0xfe, 0x00, 0x00, 0x01, 0x00];
+    let at = data.windows(marker.len()).position(|w| w == marker)?;
+    let word = |o: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(data.get(at + o..at + o + 2)?.try_into().ok()?))
+    };
+    Some(format!("{}.{}.{}.{}", word(10)?, word(8)?, word(14)?, word(12)?))
+}
+
+/// True if `path` is a local DLL built for the architecture of this process.
+/// Network paths are refused: loading a DLL runs its code.
+pub fn is_loadable(path: &Path) -> bool {
+    if cfg!(not(windows)) {
+        return path.exists();
+    }
+    let text = path.to_string_lossy();
+    let network = text.starts_with(r"\\") && !text.starts_with(r"\\?\") || text.starts_with("//");
+    !network && pe_arch(path) == Some(HOST_ARCH)
+}
+
+fn search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(windir) = std::env::var_os("WINDIR") {
+        for system in ["System32", "SysWOW64"] {
+            dirs.push(Path::new(&windir).join(system).join("Macromed").join("Flash"));
+        }
+    }
+    // Users drop extra versions here.
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(Path::new(&local).join("FlashInjector").join("plugins"));
+    }
+    dirs
+}
+
+/// Every Flash plugin DLL found, newest first.
+pub fn list_installed() -> Vec<PluginInfo> {
+    let mut found = Vec::new();
+    for dir in search_dirs() {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for path in entries.flatten().map(|e| e.path()) {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let api = if !name.ends_with(".dll") {
+                continue;
+            } else if name.starts_with("pepflashplayer") {
+                "ppapi"
+            } else if name.starts_with("npswf") {
+                "npapi"
+            } else {
+                continue;
+            };
+            let arch = pe_arch(&path).unwrap_or("unknown");
+            found.push(PluginInfo {
+                usable: api == "ppapi" && is_loadable(&path),
+                version: file_version(&path).unwrap_or_default(),
+                api,
+                arch,
+                path,
+            });
+        }
+    }
+    found.sort_by_key(|p| std::cmp::Reverse(version_key(&p.version)));
+    found
+}
+
+fn version_key(version: &str) -> Vec<u32> {
+    version.split('.').map(|part| part.parse().unwrap_or(0)).collect()
+}
+
+/// The newest installed plugin this process can load.
+pub fn newest_usable() -> Option<PathBuf> {
+    list_installed().into_iter().find(|p| p.usable).map(|p| p.path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loadable_means_matching_architecture() {
+        assert!(!is_loadable(Path::new("Cargo.toml")));
+        assert!(!is_loadable(Path::new(r"\\server\share\pepflashplayer.dll")));
+        if cfg!(windows) {
+            assert!(is_loadable(&std::env::current_exe().unwrap()));
+        }
+    }
+
+    #[test]
+    fn versions_sort_numerically() {
+        assert!(version_key("34.0.0.330") > version_key("34.0.0.92"));
+    }
+}

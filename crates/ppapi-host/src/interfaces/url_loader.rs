@@ -211,10 +211,23 @@ fn perform_url_open(
 
     // ----- file:// or bare path → local filesystem -----
     let path = if let Some(stripped) = url.strip_prefix("file://") {
-        stripped
+        // file:///C:/x leaves "/C:/x", which Windows cannot open.
+        let bytes = stripped.as_bytes();
+        if cfg!(windows) && bytes.len() > 2 && bytes[0] == b'/' && bytes[2] == b':' {
+            &stripped[1..]
+        } else {
+            stripped
+        }
     } else {
         url
     };
+    // Only well-formed file:/// URLs are percent-encoded.
+    let decoded = if url.starts_with("file:///") {
+        percent_decode(path)
+    } else {
+        path.to_string()
+    };
+    let path = decoded.as_str();
 
     if let Ok(file) = std::fs::File::open(path) {
         let meta = file.metadata().ok();
@@ -1552,4 +1565,24 @@ unsafe extern "C" fn register_status_callback(
         .with_downcast_mut::<URLLoaderResource, _>(loader, |ul| {
             ul.status_callback = cb;
         });
+}
+
+/// Decode `%XX` escapes; anything malformed is kept as written.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

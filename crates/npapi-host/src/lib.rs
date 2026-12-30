@@ -1,0 +1,274 @@
+//! A minimal NPAPI host for windowless plugins (Windows).
+//!
+//! NPAPI is single-threaded: create and drive an [`Instance`] on one thread.
+//! Scripting (NPRuntime), URL requests, input and audio control are not
+//! implemented yet.
+
+#![cfg(windows)]
+
+mod browser;
+pub mod ffi;
+
+/// Print each step to stderr when `NPAPI_TRACE` is set.
+macro_rules! trace {
+    ($($arg:tt)*) => {
+        if std::env::var_os("NPAPI_TRACE").is_some() {
+            eprintln!($($arg)*);
+        }
+    };
+}
+pub(crate) use trace;
+
+use std::ffi::{c_void, CString};
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+
+use ffi::*;
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// A loaded and initialised NPAPI plugin DLL.
+pub struct Plugin {
+    funcs: Box<NPPluginFuncs>,
+    /// The plugin keeps a pointer to this table.
+    _browser: Box<NPNetscapeFuncs>,
+    shutdown: Option<unsafe extern "system" fn() -> NPError>,
+}
+
+impl Plugin {
+    /// Load a plugin. This runs the DLL's code with this process's rights.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
+        unsafe {
+            let module = LoadLibraryW(wide.as_ptr());
+            if module.is_null() {
+                return Err(format!("cannot load {}: {}", path.display(), std::io::Error::last_os_error()));
+            }
+            let symbol = |name: &[u8]| {
+                GetProcAddress(module, name.as_ptr()).ok_or_else(|| {
+                    format!("not an NPAPI plugin: {} is missing", String::from_utf8_lossy(&name[..name.len() - 1]))
+                })
+            };
+            type Entry<T> = unsafe extern "system" fn(*mut T) -> NPError;
+            let get_entry_points: Entry<NPPluginFuncs> = std::mem::transmute(symbol(b"NP_GetEntryPoints\0")?);
+            let initialize: Entry<NPNetscapeFuncs> = std::mem::transmute(symbol(b"NP_Initialize\0")?);
+            let shutdown = symbol(b"NP_Shutdown\0").ok().map(|f| std::mem::transmute(f));
+
+            // Entry points first: Flash on Windows expects this order.
+            let mut browser = Box::new(browser::functions());
+            let mut funcs = Box::new(NPPluginFuncs::empty());
+            trace!("NP_GetEntryPoints");
+            check("NP_GetEntryPoints", get_entry_points(&mut *funcs))?;
+            trace!("NP_Initialize");
+            check("NP_Initialize", initialize(&mut *browser))?;
+            Ok(Self { funcs, _browser: browser, shutdown })
+        }
+    }
+}
+
+impl Drop for Plugin {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown {
+            unsafe { shutdown() };
+        }
+    }
+}
+
+fn check(what: &str, error: NPError) -> Result<(), String> {
+    if error == NPERR_NO_ERROR {
+        Ok(())
+    } else {
+        Err(format!("{what} failed with NPError {error}"))
+    }
+}
+
+/// The 32-bit top-down bitmap a windowless plugin draws into.
+struct Canvas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    bits: *mut u8,
+    width: i32,
+    height: i32,
+}
+
+impl Canvas {
+    fn new(width: i32, height: i32) -> Result<Self, String> {
+        unsafe {
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            let dc = CreateCompatibleDC(null_mut());
+            let mut bits: *mut c_void = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bitmap.is_null() {
+                return Err("cannot create bitmap".into());
+            }
+            SelectObject(dc, bitmap as _);
+            Ok(Self { dc, bitmap, bits: bits.cast(), width, height })
+        }
+    }
+
+    fn pixels(&self) -> &[u8] {
+        unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts(self.bits, (self.width * self.height * 4) as usize)
+        }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteDC(self.dc);
+            DeleteObject(self.bitmap as _);
+        }
+    }
+}
+
+/// One running plugin instance with its offscreen drawing surface.
+pub struct Instance<'a> {
+    plugin: &'a Plugin,
+    npp: Box<NPP_t>,
+    window: Box<NPWindow>,
+    canvas: Canvas,
+}
+
+impl<'a> Instance<'a> {
+    pub fn new(
+        plugin: &'a Plugin,
+        mime: &str,
+        params: &[(&str, &str)],
+        width: i32,
+        height: i32,
+    ) -> Result<Self, String> {
+        let canvas = Canvas::new(width, height)?;
+        let c = |s: &str| CString::new(s).map_err(|e| e.to_string());
+        let mime = c(mime)?;
+        let names: Vec<CString> = params.iter().map(|p| c(p.0)).collect::<Result<_, _>>()?;
+        let values: Vec<CString> = params.iter().map(|p| c(p.1)).collect::<Result<_, _>>()?;
+        let argn: Vec<*const i8> = names.iter().map(|s| s.as_ptr()).collect();
+        let argv: Vec<*const i8> = values.iter().map(|s| s.as_ptr()).collect();
+
+        let mut npp = Box::new(NPP_t { pdata: null_mut(), ndata: null_mut() });
+        let newp = plugin.funcs.newp.ok_or("plugin has no NPP_New")?;
+        trace!("NPP_New");
+        check("NPP_New", unsafe {
+            newp(mime.as_ptr(), &mut *npp, NP_EMBED, argn.len() as i16, argn.as_ptr(), argv.as_ptr(), null_mut())
+        })?;
+
+        let window = Box::new(NPWindow {
+            window: canvas.dc.cast(),
+            x: 0,
+            y: 0,
+            width: width as u32,
+            height: height as u32,
+            clip: NPRect { top: 0, left: 0, bottom: height as u16, right: width as u16 },
+            kind: NP_WINDOW_DRAWABLE,
+        });
+        let mut instance = Self { plugin, npp, window, canvas };
+        instance.set_window()?;
+        Ok(instance)
+    }
+
+    fn set_window(&mut self) -> Result<(), String> {
+        let set = self.plugin.funcs.setwindow.ok_or("plugin has no NPP_SetWindow")?;
+        trace!("NPP_SetWindow");
+        check("NPP_SetWindow", unsafe { set(&mut *self.npp, &mut *self.window) })
+    }
+
+    /// Feed the plugin its main file, as a browser would for `src`.
+    pub fn send_stream(&mut self, mime: &str, url: &str, data: &[u8]) -> Result<(), String> {
+        let funcs = &self.plugin.funcs;
+        let (Some(open), Some(ready), Some(write), Some(close)) =
+            (funcs.newstream, funcs.writeready, funcs.write, funcs.destroystream)
+        else {
+            return Err("plugin does not accept streams".into());
+        };
+        let mime = CString::new(mime).map_err(|e| e.to_string())?;
+        let url = CString::new(url).map_err(|e| e.to_string())?;
+        let mut stream = NPStream {
+            pdata: null_mut(),
+            ndata: null_mut(),
+            url: url.as_ptr(),
+            end: data.len() as u32,
+            last_modified: 0,
+            notify_data: null_mut(),
+            headers: null(),
+        };
+        let mut kind: u16 = NP_NORMAL;
+        let npp: *mut NPP_t = &mut *self.npp;
+        trace!("NPP_NewStream");
+        check("NPP_NewStream", unsafe { open(npp, mime.as_ptr(), &mut stream, 0, &mut kind) })?;
+
+        trace!("NPP_Write");
+        let mut offset = 0;
+        let started = Instant::now();
+        while offset < data.len() {
+            let room = unsafe { ready(npp, &mut stream) };
+            if room <= 0 {
+                if started.elapsed() > Duration::from_secs(10) {
+                    return Err("plugin stopped accepting data".into());
+                }
+                self.run(Duration::from_millis(10));
+                continue;
+            }
+            let length = (room as usize).min(data.len() - offset);
+            let written = unsafe {
+                write(npp, &mut stream, offset as i32, length as i32, data[offset..].as_ptr() as *mut c_void)
+            };
+            if written < 0 {
+                return Err("plugin rejected the stream".into());
+            }
+            offset += (written as usize).min(length);
+        }
+        trace!("NPP_DestroyStream");
+        check("NPP_DestroyStream", unsafe { close(npp, &mut stream, NPRES_DONE) })
+    }
+
+    /// Run window messages, plugin timers and async calls for `duration`.
+    pub fn run(&mut self, duration: Duration) {
+        let end = Instant::now() + duration;
+        while Instant::now() < end {
+            unsafe {
+                let mut message: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            browser::run_pending();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Ask the plugin to paint, and return the pixels as top-down BGRA.
+    pub fn paint(&mut self) -> Result<&[u8], String> {
+        let handle = self.plugin.funcs.event.ok_or("plugin has no NPP_HandleEvent")?;
+        let mut rect = RECT { left: 0, top: 0, right: self.canvas.width, bottom: self.canvas.height };
+        let mut event = NPEvent {
+            event: WM_PAINT as u16,
+            wparam: self.canvas.dc as usize,
+            lparam: &mut rect as *mut RECT as usize,
+        };
+        trace!("NPP_HandleEvent");
+        unsafe { handle(&mut *self.npp, (&mut event as *mut NPEvent).cast()) };
+        Ok(self.canvas.pixels())
+    }
+}
+
+impl Drop for Instance<'_> {
+    fn drop(&mut self) {
+        browser::clear_timers();
+        if let Some(destroy) = self.plugin.funcs.destroy {
+            let mut saved: *mut c_void = null_mut();
+            unsafe { destroy(&mut *self.npp, &mut saved) };
+        }
+    }
+}

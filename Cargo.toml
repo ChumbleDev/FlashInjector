@@ -13,6 +13,7 @@ members = [
     "crates/player-web",
     "crates/player-android",
     "crates/tls-rustls",
+    "crates/npapi-host",
 ]
 resolver = "2"
 

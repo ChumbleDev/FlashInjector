@@ -543,6 +543,22 @@ fn handle_command(
     let msg_type = cmd["type"].as_str().unwrap_or("");
 
     match msg_type {
+        "listPlugins" => {
+            let plugins: Vec<serde_json::Value> = player_core::plugins::list_installed()
+                .into_iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "path": p.path.to_string_lossy(),
+                        "api": p.api,
+                        "version": p.version,
+                        "arch": p.arch,
+                        "usable": p.usable,
+                    })
+                })
+                .collect();
+            let _ = protocol::send_json(&serde_json::json!({ "plugins": plugins }));
+        }
+
         "open" => {
             let url = cmd["url"].as_str().unwrap_or("");
             if url.is_empty() {
@@ -593,6 +609,19 @@ fn handle_command(
             // inside load_plugin, and the seccomp sandbox is activated
             // immediately after.
             if !player.is_plugin_loaded() {
+                // A version picked in the extension wins over the
+                // FLASH_PLUGIN_PATH / auto-detected default.
+                let chosen = cmd["settings"]["flashPluginPath"].as_str().unwrap_or("");
+                if !chosen.is_empty() {
+                    if !player_core::plugins::is_loadable(std::path::Path::new(chosen)) {
+                        let _ = protocol::send_host_message(&protocol::HostMessage::Error(
+                            &format!("The selected Flash plugin cannot be loaded: {}", chosen),
+                        ));
+                        return true;
+                    }
+                    player.set_plugin_path(chosen);
+                }
+
                 // Spawn the unsandboxed audio thread before the
                 // sandbox is activated inside load_plugin().
                 audio_cpal::ensure_started();
