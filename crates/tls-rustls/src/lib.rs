@@ -26,6 +26,8 @@ impl Default for RustlsTlsProvider {
 
 /// Returns a shared `ClientConfig` with Mozilla root certificates.
 fn client_config() -> Arc<rustls::ClientConfig> {
+    // Fails only if a provider is already installed, which is fine.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {

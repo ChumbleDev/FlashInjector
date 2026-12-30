@@ -13,7 +13,7 @@ pub struct PluginInfo {
     pub version: String,
     /// `"x64"`, `"x86"`, `"arm64"` or `"unknown"`.
     pub arch: &'static str,
-    /// Whether this process can load it (matching architecture).
+    /// Whether it can be loaded, here or by the 32-bit host.
     pub usable: bool,
 }
 
@@ -64,9 +64,22 @@ pub fn is_loadable(path: &Path) -> bool {
     if cfg!(not(windows)) {
         return path.exists();
     }
+    !is_network(path) && pe_arch(path) == Some(HOST_ARCH)
+}
+
+fn is_network(path: &Path) -> bool {
     let text = path.to_string_lossy();
-    let network = text.starts_with(r"\\") && !text.starts_with(r"\\?\") || text.starts_with("//");
-    !network && pe_arch(path) == Some(HOST_ARCH)
+    text.starts_with(r"\\") && !text.starts_with(r"\\?\") || text.starts_with("//")
+}
+
+/// The 32-bit host next to this program, if this is the 64-bit one and `path`
+/// is a local 32-bit DLL.
+pub fn helper_for(path: &Path) -> Option<PathBuf> {
+    if !cfg!(all(windows, target_arch = "x86_64")) || is_network(path) || pe_arch(path) != Some("x86") {
+        return None;
+    }
+    let helper = std::env::current_exe().ok()?.with_file_name("flash-player-host32.exe");
+    helper.is_file().then_some(helper)
 }
 
 fn search_dirs() -> Vec<PathBuf> {
@@ -104,7 +117,8 @@ pub fn list_installed() -> Vec<PluginInfo> {
             };
             let arch = pe_arch(&path).unwrap_or("unknown");
             found.push(PluginInfo {
-                usable: (api == "ppapi" || cfg!(windows)) && is_loadable(&path),
+                usable: (api == "ppapi" || cfg!(windows))
+                    && (is_loadable(&path) || helper_for(&path).is_some()),
                 version: file_version(&path).unwrap_or_default(),
                 api,
                 arch,
@@ -129,7 +143,7 @@ pub fn is_npapi(path: &Path) -> bool {
 /// The newest installed PPAPI plugin this process can load. NPAPI support is
 /// experimental, so it is only used when chosen.
 pub fn newest_usable() -> Option<PathBuf> {
-    list_installed().into_iter().find(|p| p.usable && p.api == "ppapi").map(|p| p.path)
+    list_installed().into_iter().find(|p| p.usable && p.api == "ppapi" && p.arch == HOST_ARCH).map(|p| p.path)
 }
 
 #[cfg(test)]

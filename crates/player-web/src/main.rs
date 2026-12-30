@@ -39,6 +39,8 @@ mod http_fetch;
 mod npapi;
 mod protocol;
 mod qoi_encode;
+#[cfg(windows)]
+mod relay;
 mod script_bridge;
 
 use parking_lot::Mutex;
@@ -125,6 +127,22 @@ fn main() {
     }
 
     tracing::info!("Flash Player Native Messaging Host starting");
+
+    // Look at the first command before loading anything, in case another
+    // host has to serve it.
+    #[cfg(windows)]
+    if let Ok(Some(first)) = protocol::read_message() {
+        match relay::run(&first) {
+            Some(Ok(())) => return,
+            Some(Err(error)) => {
+                let _ = protocol::send_host_message(&protocol::HostMessage::Error(&error));
+                return;
+            }
+            None => *FIRST_COMMAND.lock() = Some(first),
+        }
+    } else {
+        return;
+    }
 
     let mut player = FlashPlayer::new();
     let frame_handle = player.latest_frame();
@@ -410,6 +428,9 @@ fn apply_audio_provider_from_settings(host: &ppapi_host::HostState) {
     }
 }
 
+/// The command `main` read before the reader thread existed.
+static FIRST_COMMAND: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+
 /// Lazily-initialized channel that receives messages from a background reader.
 fn try_read_command() -> Option<serde_json::Value> {
     static RX: OnceLock<Mutex<mpsc::Receiver<Option<serde_json::Value>>>> = OnceLock::new();
@@ -479,6 +500,9 @@ fn try_read_command() -> Option<serde_json::Value> {
         Mutex::new(rx)
     });
 
+    if let Some(first) = FIRST_COMMAND.lock().take() {
+        return Some(first);
+    }
     let guard = rx.lock();
     match guard.try_recv() {
         Ok(Some(msg)) => Some(msg),

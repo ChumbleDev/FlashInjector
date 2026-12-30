@@ -48,3 +48,6 @@ target
 .cxx
 build
 proot-build
+
+# Downloaded 32-bit Rust library (scripts/build-host.ps1)
+.toolchain/

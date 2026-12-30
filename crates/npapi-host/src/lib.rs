@@ -30,7 +30,7 @@ use ffi::*;
 pub use input::Cursor;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// A loaded and initialised NPAPI plugin DLL.
@@ -46,7 +46,8 @@ impl Plugin {
     pub fn load(path: &Path) -> Result<Self, String> {
         let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
         unsafe {
-            let module = LoadLibraryW(wide.as_ptr());
+            // Plugins such as Silverlight need DLLs from their own folder.
+            let module = LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
             if module.is_null() {
                 return Err(format!("cannot load {}: {}", path.display(), std::io::Error::last_os_error()));
             }

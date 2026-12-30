@@ -10,5 +10,6 @@ player-ui-traits = { path = "../player-ui-traits" }
 ppapi-sys = { workspace = true }
 tracing = { workspace = true }
 reqwest = { workspace = true }
-rustls = "0.23"
+# ring rather than aws-lc, which needs NASM to build for 32-bit Windows.
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 webpki-roots = "1.0.6"

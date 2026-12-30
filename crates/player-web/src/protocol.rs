@@ -511,6 +511,38 @@ pub fn send_json(value: &serde_json::Value) -> io::Result<()> {
     handle.flush()
 }
 
+/// Pass everything still to come from the browser to `writer`, unchanged.
+#[cfg(windows)]
+pub fn copy_input_to(writer: &mut impl Write) -> io::Result<()> {
+    let saved = SAVED_STDIN.get().expect("init_saved_handles was not called");
+    let mut handle = saved.lock();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = handle.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(());
+        }
+        writer.write_all(&buffer[..read])?;
+        writer.flush()?;
+    }
+}
+
+/// Pass another host's output to the browser, unchanged.
+#[cfg(windows)]
+pub fn copy_to_output(reader: &mut impl Read) -> io::Result<()> {
+    let saved = SAVED_STDOUT.get().expect("init_saved_handles was not called");
+    let mut handle = saved.lock();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(());
+        }
+        handle.write_all(&buffer[..read])?;
+        handle.flush()?;
+    }
+}
+
 // -----------------------------------------------------------------------
 // Chunked sending
 // -----------------------------------------------------------------------
