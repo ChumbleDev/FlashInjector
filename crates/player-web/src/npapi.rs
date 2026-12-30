@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use npapi_host::{Cursor, Instance, Plugin};
+use npapi_host::{Cursor, Fetched, Instance, Plugin};
 use serde_json::Value;
 
 use crate::protocol::{self, HostMessage};
@@ -21,7 +21,11 @@ pub fn run(plugin: &Path, open: &Value) -> Result<(), String> {
         return Err(format!("The selected plugin cannot be loaded: {}", plugin.display()));
     }
     let url = open["url"].as_str().unwrap_or("");
-    let data = ppapi_host::interfaces::url_loader::fetch(url)?;
+    let mime = open["mime"].as_str().filter(|m| !m.is_empty()).unwrap_or(FLASH_MIME);
+    // Silverlight asks for its own files. Flash, as in a browser, is handed
+    // the file named by `src`.
+    let silverlight = player_core::plugins::is_silverlight(mime);
+    let data = if silverlight { None } else { Some(ppapi_host::interfaces::url_loader::fetch(url)?) };
 
     let size = |cmd: &Value, key: &str| cmd[key].as_i64().unwrap_or(0).clamp(0, 4096) as i32;
     let (mut width, mut height) = (size(open, "width"), size(open, "height"));
@@ -30,15 +34,25 @@ pub fn run(plugin: &Path, open: &Value) -> Result<(), String> {
     }
 
     // The page's embed attributes, except that the plugin must paint a
-    // background: there is nothing behind it to show through.
+    // background: there is nothing behind it to show through. Silverlight
+    // must also be told not to create a window.
     let mut params: Vec<(&str, &str)> = open["args"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|a| Some((a["name"].as_str()?, a["value"].as_str()?)))
-        .filter(|(name, _)| !name.eq_ignore_ascii_case("wmode"))
+        .filter(|(name, _)| {
+            !name.eq_ignore_ascii_case("wmode") && !(silverlight && name.eq_ignore_ascii_case("windowless"))
+        })
         .collect();
-    params.push(("wmode", "opaque"));
+    if silverlight {
+        params.push(("windowless", "true"));
+        if !params.iter().any(|(name, _)| name.eq_ignore_ascii_case("background")) {
+            params.push(("background", "white"));
+        }
+    } else {
+        params.push(("wmode", "opaque"));
+    }
 
     // Plugins script the page from their first call, and the answers arrive
     // through the reader thread.
@@ -48,8 +62,13 @@ pub fn run(plugin: &Path, open: &Value) -> Result<(), String> {
     }
 
     let plugin = Plugin::load(plugin)?;
-    let mut instance = Instance::new(&plugin, FLASH_MIME, &params, width, height)?;
-    instance.send_stream(FLASH_MIME, url, &data)?;
+    let mut instance = Instance::new(&plugin, mime, &params, width, height)?;
+    let base = open["baseUrl"].as_str().filter(|b| !b.is_empty()).unwrap_or(url).to_string();
+    let local = url.starts_with("file:");
+    instance.set_fetcher(Box::new(move |address| fetch(&base, local, address)));
+    if let Some(data) = &data {
+        instance.send_stream(mime, url, data)?;
+    }
     let _ = protocol::send_host_message(&HostMessage::State { code: 2, width: 0, height: 0 });
 
     let mut shown: Vec<u8> = Vec::new();
@@ -127,6 +146,27 @@ pub fn run(plugin: &Path, open: &Value) -> Result<(), String> {
 
         std::thread::sleep(Duration::from_millis(4));
     }
+}
+
+/// Fetch a file the plugin asked for. Content from the web may only reach
+/// the web: local files are open to local content alone.
+fn fetch(base: &str, local: bool, address: &str) -> Result<Fetched, String> {
+    let url = url::Url::parse(base)
+        .and_then(|base| base.join(address))
+        .map_err(|e| format!("bad address {address}: {e}"))?;
+    if !(matches!(url.scheme(), "http" | "https") || local && url.scheme() == "file") {
+        return Err(format!("not allowed from this page: {url}"));
+    }
+    let data = ppapi_host::interfaces::url_loader::fetch(url.as_str())?;
+    let path = url.path().to_ascii_lowercase();
+    let mime = match path.rsplit('.').next() {
+        Some("xaml") => "text/xaml",
+        Some("xap") => "application/x-silverlight-app",
+        Some("swf") => FLASH_MIME,
+        Some("xml") => "text/xml",
+        _ => "application/octet-stream",
+    };
+    Ok(Fetched { data, mime: mime.into(), url: url.into() })
 }
 
 /// Send the rectangle that differs from what the extension already has.

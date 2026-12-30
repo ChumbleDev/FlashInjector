@@ -31,6 +31,46 @@ thread_local! {
     static HIDDEN_WINDOW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// A file or script the plugin asked for. It is served later, from `pump`, as
+/// plugins do not expect the answer while they are still asking.
+pub(crate) struct Request {
+    pub url: String,
+    pub target: Option<String>,
+    /// Set for the `Notify` variants, which want `NPP_URLNotify` afterwards.
+    pub notify: Option<*mut c_void>,
+}
+
+thread_local! {
+    static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn take_requests() -> Vec<Request> {
+    REQUESTS.take()
+}
+
+unsafe fn queue(url: *const c_char, target: *const c_char, notify: Option<*mut c_void>) -> NPError {
+    if url.is_null() {
+        return NPERR_GENERIC_ERROR;
+    }
+    let text = |p: *const c_char| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    let request = Request { url: text(url), target: (!target.is_null()).then(|| text(target)), notify };
+    REQUESTS.with_borrow_mut(|all| all.push(request));
+    NPERR_NO_ERROR
+}
+
+unsafe extern "C" fn get_url(_: *mut NPP_t, url: *const c_char, target: *const c_char) -> NPError {
+    unsafe { queue(url, target, None) }
+}
+
+unsafe extern "C" fn get_url_notify(
+    _: *mut NPP_t,
+    url: *const c_char,
+    target: *const c_char,
+    notify: *mut c_void,
+) -> NPError {
+    unsafe { queue(url, target, Some(notify)) }
+}
+
 /// Calls queued by `NPN_PluginThreadAsyncCall`, which any thread may use.
 static ASYNC_CALLS: Mutex<Vec<(unsafe extern "C" fn(*mut c_void), usize)>> = Mutex::new(Vec::new());
 
@@ -229,6 +269,7 @@ pub(crate) fn run_pending() {
 pub(crate) fn clear_timers() {
     TIMERS.with_borrow_mut(|(_, timers)| timers.clear());
     ASYNC_CALLS.lock().unwrap().clear();
+    REQUESTS.take();
 }
 
 pub(crate) fn functions() -> NPNetscapeFuncs {
@@ -238,10 +279,10 @@ pub(crate) fn functions() -> NPNetscapeFuncs {
         55 56 57
     );
     // Indices follow the order of NPNetscapeFuncs in npfunctions.h.
-    table[0] = unsupported_request::<0> as *const c_void; // GetURL
+    table[0] = get_url as *const c_void;
     table[1] = unsupported_request::<1> as *const c_void; // PostURL
     table[3] = unsupported_request::<3> as *const c_void; // NewStream
-    table[14] = unsupported_request::<14> as *const c_void; // GetURLNotify
+    table[14] = get_url_notify as *const c_void;
     table[15] = unsupported_request::<15> as *const c_void; // PostURLNotify
     table[7] = user_agent as *const c_void;
     table[8] = mem_alloc as *const c_void;

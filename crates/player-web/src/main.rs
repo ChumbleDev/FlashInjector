@@ -428,6 +428,16 @@ fn apply_audio_provider_from_settings(host: &ppapi_host::HostState) {
     }
 }
 
+/// The plugin an "open" command calls for: Silverlight content goes to the
+/// installed Silverlight, anything else to the chosen Flash version if any.
+fn plugin_named_by(open: &serde_json::Value) -> Option<std::path::PathBuf> {
+    if player_core::plugins::is_silverlight(open["mime"].as_str().unwrap_or("")) {
+        return player_core::plugins::silverlight().map(|p| p.path);
+    }
+    let chosen = open["settings"]["flashPluginPath"].as_str()?;
+    (!chosen.is_empty()).then(|| chosen.into())
+}
+
 /// The command `main` read before the reader thread existed.
 static FIRST_COMMAND: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 
@@ -595,7 +605,12 @@ fn handle_command(
                     })
                 })
                 .collect();
-            let _ = protocol::send_json(&serde_json::json!({ "plugins": plugins }));
+            let silverlight = player_core::plugins::silverlight()
+                .map(|p| serde_json::json!({ "version": p.version, "arch": p.arch }));
+            let _ = protocol::send_json(&serde_json::json!({
+                "plugins": plugins,
+                "silverlight": silverlight,
+            }));
         }
 
         "open" => {
@@ -647,10 +662,18 @@ fn handle_command(
             // closes.
             #[cfg(windows)]
             {
-                let chosen = cmd["settings"]["flashPluginPath"].as_str().unwrap_or("");
-                let chosen = std::path::Path::new(chosen);
-                if !player.is_plugin_loaded() && player_core::plugins::is_npapi(chosen) {
-                    return match npapi::run(chosen, cmd) {
+                let chosen = plugin_named_by(cmd);
+                let silverlight = player_core::plugins::is_silverlight(cmd["mime"].as_str().unwrap_or(""));
+                if silverlight && chosen.is_none() {
+                    let _ = protocol::send_host_message(&protocol::HostMessage::Error(
+                        "Microsoft Silverlight is not installed",
+                    ));
+                    return true;
+                }
+                if let Some(chosen) = chosen
+                    .filter(|path| !player.is_plugin_loaded() && player_core::plugins::is_npapi(path))
+                {
+                    return match npapi::run(&chosen, cmd) {
                         Ok(()) => false,
                         Err(error) => {
                             let _ = protocol::send_host_message(&protocol::HostMessage::Error(&error));

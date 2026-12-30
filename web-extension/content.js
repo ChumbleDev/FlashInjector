@@ -145,6 +145,32 @@ function _buildBmpBlob(rgba, w, h) {
 // Utilities
 // ---------------------------------------------------------------------------
 
+const SILVERLIGHT_MIME = "application/x-silverlight-2";
+
+/**
+ * Extract the parameters of a Silverlight <object> or <embed>. Returns null
+ * for other elements. `src` is the XAP or XAML named by "source".
+ */
+function getSilverlightParams(elem) {
+  if (elem.tagName !== "OBJECT" && elem.tagName !== "EMBED") return null;
+  if (elem.getAttribute("data-flash-player") != null) return null;
+  const marker = elem.getAttribute("type") || elem.getAttribute("data") || "";
+  if (!/^(data:)?application\/(x-)?silverlight/i.test(marker)) return null;
+
+  const params = {};
+  for (const attr of elem.attributes) {
+    const name = attr.name.toLowerCase();
+    if (name !== "data" && name !== "classid") params[name] = attr.value;
+  }
+  for (const child of elem.children) {
+    if (child.tagName === "PARAM" && child.getAttribute("name") != null) {
+      params[child.getAttribute("name").toLowerCase()] = child.getAttribute("value") || "";
+    }
+  }
+  params.src = params.source;
+  return params;
+}
+
 /**
  * Determine whether an element is a Flash <object> or <embed> and extract
  * its parameters. Returns null if the element is not Flash content.
@@ -589,7 +615,8 @@ class FlashInstance {
    */
   static fromElement(elem) {
     if (elem.parentNode == null) return null;
-    const params = getFlashParams(elem);
+    const silverlight = getSilverlightParams(elem);
+    const params = silverlight || getFlashParams(elem);
     if (!params || !params.src) return null;
     const swfUrl = resolveSwfUrl(params.src);
     if (!swfUrl) return null;
@@ -758,7 +785,14 @@ class FlashInstance {
     this.elem = elem;
     this.ownerDocument = elem.ownerDocument;
     this.swfUrl = swfUrl;
-    this.didCreateArgs = buildDidCreateArgs(params, swfUrl);
+    // Silverlight gets its parameters as written; Flash needs a few added.
+    const silverlight = "source" in params && params.src === params.source;
+    this.mime = silverlight ? SILVERLIGHT_MIME : "application/x-shockwave-flash";
+    this.didCreateArgs = silverlight
+      ? Object.entries(params)
+          .filter(([name]) => name !== "src")
+          .map(([name, value]) => ({ name, value }))
+      : buildDidCreateArgs(params, swfUrl);
     this.port = null;
     this._started = false;
     this._resizeObserver = null;
@@ -1088,6 +1122,8 @@ class FlashInstance {
       type: "start",
       instanceId: this.instanceId,
       url: this.swfUrl,
+      mime: this.mime,
+      baseUrl: document.baseURI,
       args: this.didCreateArgs,
       width: this.origWidth,
       height: this.origHeight,

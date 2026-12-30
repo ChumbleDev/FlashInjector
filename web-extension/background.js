@@ -197,6 +197,8 @@ chrome.runtime.onConnect.addListener((port) => {
       nativePort.postMessage({
         type: "open",
         url: msg.url,
+        mime: msg.mime,
+        baseUrl: msg.baseUrl,
         args: msg.args || [],
         incognito,
         language: msg.language || "",
@@ -270,7 +272,7 @@ function listPlugins(sendResponse) {
     host.disconnect();
   };
   host.onMessage.addListener((m) => {
-    if (m.plugins) finish({ plugins: m.plugins });
+    if (m.plugins) finish({ plugins: m.plugins, silverlight: m.silverlight });
   });
   host.onDisconnect.addListener(() => {
     finish({ error: chrome.runtime.lastError?.message || "Native host exited" });

@@ -1,0 +1,17 @@
+<!doctype html>
+<title>Silverlight test</title>
+<object id="app" data="data:application/x-silverlight-2," type="application/x-silverlight-2"
+        width="400" height="300">
+  <param name="source" value="silverlight.xaml">
+  <param name="onError" value="onError">
+  <param name="onLoad" value="onPluginLoaded">
+  Silverlight content was not picked up.
+</object>
+<pre id="log"></pre>
+<script>
+  function log(line) { document.getElementById('log').textContent += line + '\n'; }
+  function onPluginLoaded() { log('plugin loaded'); }
+  function onLoaded() { log('XAML loaded'); }
+  function onPress() { log('rectangle pressed'); }
+  function onError(sender, args) { log('Silverlight error'); }
+</script>

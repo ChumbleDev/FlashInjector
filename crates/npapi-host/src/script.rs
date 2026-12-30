@@ -319,6 +319,17 @@ unsafe fn give(result: Option<Result<JsValue, String>>, out: *mut NPVariant) -> 
     ok
 }
 
+/// Run a `javascript:` address on the page. Returns its value as text.
+pub(crate) fn run_script(script: &str) -> Option<String> {
+    match with_page(|page| page.execute_script(script))?.ok()? {
+        JsValue::String(s) => Some(s),
+        JsValue::Int(i) => Some(i.to_string()),
+        JsValue::Double(d) => Some(d.to_string()),
+        JsValue::Bool(b) => Some(b.to_string()),
+        _ => Some(String::new()),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // NPN_* functions. These work on the plugin's objects and the page's alike.
 // ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 //! A minimal NPAPI host for windowless plugins (Windows).
 //!
 //! NPAPI is single-threaded: create and drive an [`Instance`] on one thread.
-//! URL requests and audio control are not implemented yet.
+//! POST requests and audio control are not implemented yet.
 
 #![cfg(windows)]
 
@@ -11,15 +11,41 @@ mod input;
 mod pointer;
 mod script;
 
-/// Print each step to stderr when `NPAPI_TRACE` is set.
+/// Print each step when `NPAPI_TRACE` is set: to the file it names, or to
+/// stderr if it is just `1`.
 macro_rules! trace {
     ($($arg:tt)*) => {
-        if std::env::var_os("NPAPI_TRACE").is_some() {
-            eprintln!($($arg)*);
+        if let Some(to) = std::env::var_os("NPAPI_TRACE") {
+            crate::write_trace(&to, format_args!($($arg)*));
         }
     };
 }
 pub(crate) use trace;
+
+fn write_trace(to: &std::ffi::OsStr, line: std::fmt::Arguments) {
+    use std::io::Write;
+    if to == "1" {
+        eprintln!("{line}");
+    } else if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(to) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// A file the plugin asked for, as the embedding program fetched it.
+pub struct Fetched {
+    pub data: Vec<u8>,
+    pub mime: String,
+    /// The absolute address the data came from.
+    pub url: String,
+}
+
+/// Resolves and fetches an address on the plugin's behalf.
+pub type Fetcher = Box<dyn FnMut(&str) -> Result<Fetched, String>>;
+
+const NPP_URL_NOTIFY: usize = 0;
+const NP_ASFILE: u16 = 3;
+const NP_ASFILEONLY: u16 = 4;
+const NPRES_NETWORK_ERR: i16 = 1;
 
 use std::ffi::{c_void, CString};
 use std::path::Path;
@@ -158,6 +184,9 @@ pub struct Instance<'a> {
     npp: Box<NPP_t>,
     window: Box<NPWindow>,
     canvas: Canvas,
+    fetcher: Option<Fetcher>,
+    /// Temporary copies handed to the plugin by file name.
+    files: Vec<std::path::PathBuf>,
 }
 
 impl<'a> Instance<'a> {
@@ -184,7 +213,7 @@ impl<'a> Instance<'a> {
         })?;
 
         let window = Box::new(drawable(&canvas));
-        let mut instance = Self { plugin, npp, window, canvas };
+        let mut instance = Self { plugin, npp, window, canvas, fetcher: None, files: Vec::new() };
         instance.set_window()?;
         Ok(instance)
     }
@@ -197,12 +226,23 @@ impl<'a> Instance<'a> {
 
     /// Feed the plugin its main file, as a browser would for `src`.
     pub fn send_stream(&mut self, mime: &str, url: &str, data: &[u8]) -> Result<(), String> {
+        self.stream(mime, url, data, null_mut())
+    }
+
+    /// Serve the plugin's own requests, such as Silverlight's `source`.
+    /// Without this they all fail.
+    pub fn set_fetcher(&mut self, fetcher: Fetcher) {
+        self.fetcher = Some(fetcher);
+    }
+
+    fn stream(&mut self, mime: &str, url: &str, data: &[u8], notify: *mut c_void) -> Result<(), String> {
         let funcs = &self.plugin.funcs;
         let (Some(open), Some(ready), Some(write), Some(close)) =
             (funcs.newstream, funcs.writeready, funcs.write, funcs.destroystream)
         else {
             return Err("plugin does not accept streams".into());
         };
+        let as_file = funcs.asfile;
         let mime = CString::new(mime).map_err(|e| e.to_string())?;
         let url = CString::new(url).map_err(|e| e.to_string())?;
         let mut stream = NPStream {
@@ -211,40 +251,91 @@ impl<'a> Instance<'a> {
             url: url.as_ptr(),
             end: data.len() as u32,
             last_modified: 0,
-            notify_data: null_mut(),
+            notify_data: notify,
             headers: null(),
         };
         let mut kind: u16 = NP_NORMAL;
         let npp: *mut NPP_t = &mut *self.npp;
-        trace!("NPP_NewStream");
+        trace!("NPP_NewStream {}", url.to_string_lossy());
         check("NPP_NewStream", unsafe { open(npp, mime.as_ptr(), &mut stream, 0, &mut kind) })?;
 
-        trace!("NPP_Write");
-        let mut offset = 0;
-        let started = Instant::now();
-        while offset < data.len() {
-            let room = unsafe { ready(npp, &mut stream) };
-            if room <= 0 {
-                if started.elapsed() > Duration::from_secs(10) {
-                    return Err("plugin stopped accepting data".into());
+        if kind != NP_ASFILEONLY {
+            trace!("NPP_Write");
+            let mut offset = 0;
+            let started = Instant::now();
+            while offset < data.len() {
+                let room = unsafe { ready(npp, &mut stream) };
+                if room <= 0 {
+                    if started.elapsed() > Duration::from_secs(10) {
+                        return Err("plugin stopped accepting data".into());
+                    }
+                    self.pump_messages();
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
                 }
-                self.run(Duration::from_millis(10));
-                continue;
+                let length = (room as usize).min(data.len() - offset);
+                let written = unsafe {
+                    write(npp, &mut stream, offset as i32, length as i32, data[offset..].as_ptr() as *mut c_void)
+                };
+                if written < 0 {
+                    return Err("plugin rejected the stream".into());
+                }
+                offset += (written as usize).min(length);
             }
-            let length = (room as usize).min(data.len() - offset);
-            let written = unsafe {
-                write(npp, &mut stream, offset as i32, length as i32, data[offset..].as_ptr() as *mut c_void)
-            };
-            if written < 0 {
-                return Err("plugin rejected the stream".into());
-            }
-            offset += (written as usize).min(length);
+        }
+        if (kind == NP_ASFILE || kind == NP_ASFILEONLY) && !as_file.is_null() {
+            type AsFile = unsafe extern "C" fn(*mut NPP_t, *mut NPStream, *const i8);
+            let as_file: AsFile = unsafe { std::mem::transmute(as_file) };
+            let path = std::env::temp_dir().join(format!("npapi-{}-{}.tmp", std::process::id(), self.files.len()));
+            std::fs::write(&path, data).map_err(|e| e.to_string())?;
+            let name = CString::new(path.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
+            self.files.push(path);
+            trace!("NPP_StreamAsFile");
+            unsafe { as_file(npp, &mut stream, name.as_ptr()) };
         }
         trace!("NPP_DestroyStream");
         check("NPP_DestroyStream", unsafe { close(npp, &mut stream, NPRES_DONE) })
     }
 
-    /// Run window messages, plugin timers and async calls for `duration`.
+    /// Answer what the plugin has asked for with `NPN_GetURL`.
+    fn serve_requests(&mut self) {
+        for request in browser::take_requests() {
+            trace!("request: {:.200}", request.url);
+            let result = if let Some(script) = request.url.strip_prefix("javascript:") {
+                // Only an untargeted script sends its value back.
+                match script::run_script(script) {
+                    Some(value) if request.target.is_none() => {
+                        self.stream("text/plain", &request.url, value.as_bytes(), request.notify.unwrap_or(null_mut()))
+                    }
+                    Some(_) => Ok(()),
+                    None => Err("the script failed".into()),
+                }
+            } else if request.target.is_some() {
+                Err("opening pages is not supported".into())
+            } else {
+                match self.fetcher.as_mut().map(|fetch| fetch(&request.url)) {
+                    Some(Ok(file)) => {
+                        self.stream(&file.mime, &file.url, &file.data, request.notify.unwrap_or(null_mut()))
+                    }
+                    Some(Err(error)) => Err(error),
+                    None => Err("this program does not fetch files".into()),
+                }
+            };
+            if let Err(error) = &result {
+                trace!("request failed: {error}");
+            }
+            let notifier = self.plugin.funcs.rest[NPP_URL_NOTIFY];
+            if let (Some(data), false) = (request.notify, notifier.is_null()) {
+                type Notify = unsafe extern "C" fn(*mut NPP_t, *const i8, i16, *mut c_void);
+                let notifier: Notify = unsafe { std::mem::transmute(notifier) };
+                let url = CString::new(request.url).unwrap_or_default();
+                let reason = if result.is_ok() { NPRES_DONE } else { NPRES_NETWORK_ERR };
+                unsafe { notifier(&mut *self.npp, url.as_ptr(), reason, data) };
+            }
+        }
+    }
+
+    /// Run window messages, plugin timers and requests for `duration`.
     pub fn run(&mut self, duration: Duration) {
         let end = Instant::now() + duration;
         while Instant::now() < end {
@@ -253,8 +344,13 @@ impl<'a> Instance<'a> {
         }
     }
 
-    /// Handle whatever is waiting, without blocking.
+    /// Handle whatever is waiting. Fetching a requested file blocks.
     pub fn pump(&mut self) {
+        self.pump_messages();
+        self.serve_requests();
+    }
+
+    fn pump_messages(&mut self) {
         unsafe {
             let mut message: MSG = std::mem::zeroed();
             while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -328,6 +424,9 @@ impl Drop for Instance<'_> {
         if let Some(destroy) = self.plugin.funcs.destroy {
             let mut saved: *mut c_void = null_mut();
             unsafe { destroy(&mut *self.npp, &mut saved) };
+        }
+        for file in &self.files {
+            let _ = std::fs::remove_file(file);
         }
     }
 }

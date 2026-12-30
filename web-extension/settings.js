@@ -655,10 +655,15 @@ bindTooltips();
     chosen = items.flashPluginPath;
     input.value = chosen;
     chrome.runtime.sendMessage({ type: "listPlugins" }, (reply) => {
+      const silverlight = document.getElementById("silverlightStatus");
       if (!reply || reply.error) {
         status.textContent = "Could not list versions: " + (reply ? reply.error : "no reply");
+        silverlight.textContent = status.textContent;
         return;
       }
+      silverlight.textContent = reply.silverlight
+        ? `${reply.silverlight.version} ${reply.silverlight.arch} (experimental). Used automatically on pages with Silverlight content.`
+        : "Not installed. Install Microsoft Silverlight to use it.";
       for (const p of reply.plugins) {
         const option = new Option(
           `${p.version || "unknown"} ${p.api.toUpperCase()} ${p.arch}` +

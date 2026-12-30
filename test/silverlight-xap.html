@@ -1,0 +1,13 @@
+<!doctype html>
+<title>Silverlight app test</title>
+<object data="data:application/x-silverlight-2," type="application/x-silverlight-2" width="400" height="300">
+  <param name="source" value="silverlight.xap">
+  <param name="onError" value="onError">
+  Silverlight content was not picked up.
+</object>
+<pre id="log"></pre>
+<script>
+  function onError(sender, args) {
+    document.getElementById('log').textContent += 'Silverlight error: ' + args.ErrorMessage + '\n';
+  }
+</script>

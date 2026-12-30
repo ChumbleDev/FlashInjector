@@ -17,8 +17,8 @@ pub fn run(first: &Value) -> Option<Result<(), String>> {
     if first["type"] != "open" {
         return None;
     }
-    let plugin = first["settings"]["flashPluginPath"].as_str()?;
-    let helper = player_core::plugins::helper_for(std::path::Path::new(plugin))?;
+    let plugin = crate::plugin_named_by(first)?;
+    let helper = player_core::plugins::helper_for(&plugin)?;
     Some(forward(&helper, first).map_err(|e| format!("32-bit host failed: {e}")))
 }
 

@@ -130,6 +130,35 @@ pub fn list_installed() -> Vec<PluginInfo> {
     found
 }
 
+/// The newest installed Silverlight plugin this program can run, with its
+/// version and architecture. The 64-bit build is preferred.
+pub fn silverlight() -> Option<PluginInfo> {
+    let mut found = Vec::new();
+    for root in ["ProgramW6432", "ProgramFiles(x86)", "ProgramFiles"] {
+        let Some(root) = std::env::var_os(root) else { continue };
+        let Ok(entries) = std::fs::read_dir(Path::new(&root).join("Microsoft Silverlight")) else {
+            continue;
+        };
+        for path in entries.flatten().map(|e| e.path().join("npctrl.dll")) {
+            if path.is_file() && (is_loadable(&path) || helper_for(&path).is_some()) {
+                found.push(PluginInfo {
+                    version: file_version(&path).unwrap_or_default(),
+                    api: "npapi",
+                    arch: pe_arch(&path).unwrap_or("unknown"),
+                    usable: true,
+                    path,
+                });
+            }
+        }
+    }
+    found.into_iter().max_by_key(|p| (p.arch == "x64", version_key(&p.version)))
+}
+
+/// Whether a MIME type names Silverlight content.
+pub fn is_silverlight(mime: &str) -> bool {
+    mime.to_ascii_lowercase().starts_with("application/x-silverlight")
+}
+
 fn version_key(version: &str) -> Vec<u32> {
     version.split('.').map(|part| part.parse().unwrap_or(0)).collect()
 }

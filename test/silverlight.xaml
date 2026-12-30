@@ -1,0 +1,9 @@
+<Canvas xmlns="http://schemas.microsoft.com/client/2007"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="400" Height="300" Background="#FF206020" Loaded="onLoaded">
+  <Rectangle Canvas.Left="20" Canvas.Top="20" Width="200" Height="100" Fill="#FF808080"
+             MouseLeftButtonDown="onPress" />
+  <TextBlock Canvas.Left="20" Canvas.Top="140" FontSize="24" Foreground="White"
+             Text="Hello from Silverlight" />
+  <TextBox Canvas.Left="20" Canvas.Top="190" Width="360" Height="40" FontSize="18" />
+</Canvas>
