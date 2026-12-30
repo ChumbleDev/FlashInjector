@@ -819,6 +819,13 @@ impl FlashPlayerApp {
                     // Spawn the unsandboxed audio thread before the
                     // sandbox is activated inside load_plugin().
                     audio_cpal::ensure_started();
+
+                    if let Err(e) = player.load_plugin() {
+                        tracing::error!("Error loading plugin: {}", e);
+                        *self.status_message.borrow_mut() = format!("Error loading plugin: {}", e);
+                        self.timer_disabled.store(0, Ordering::Relaxed);
+                        return;
+                    }
                 }
                 Err(e) => {
                     *self.status_message.borrow_mut() = format!("Error: {}", e);

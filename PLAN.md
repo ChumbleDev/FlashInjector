@@ -1,6 +1,6 @@
 # FlashInjector plan
 
-Status: 2026-12-29. Forked from clean-flash-browser-extension; Flash playback not yet tried.
+Status: 2026-12-29. Forked from clean-flash-browser-extension; Milestone 0 is done.
 
 ## Goal
 
@@ -94,7 +94,18 @@ at `34c3a93` is merged in with its history. The `upstream` git remote points to 
 `player-web` and `player-win32` build with Rust 1.92, the Rust tests pass (only one exists)
 and the extension scripts pass a syntax check.
 
+Milestone 0 result: `player-win32` loads the installed 64-bit Flash 34.0.0.330 (Clean Flash)
+and draws `test/Hello.swf`. That needed two fixes, both upstream bugs: the player had no
+Common Controls 6 manifest, so it did not start, and it never loaded the plugin.
+
+```powershell
+$env:FLASH_PLUGIN_PATH = "$env:WINDIR\System32\Macromed\Flash\pepflashplayer64_34_0_0_330.dll"
+cargo run --release -p player-win32 -- test\Hello.swf
+```
+
 Known issues inherited from upstream:
+
+- Stage3D does not work in `player-win32` here: EGL/GLES2 fails to initialise.
 
 - The Windows sandbox only blocks child processes, despite what its comments say.
 - `rustls-platform-verifier` is replaced by darktohka's fork. On Windows it ignores the
