@@ -662,7 +662,7 @@ bindTooltips();
       for (const p of reply.plugins) {
         const option = new Option(
           `${p.version || "unknown"} ${p.api.toUpperCase()} ${p.arch}` +
-            (p.usable ? "" : " (not supported yet)"),
+            (!p.usable ? " (not supported yet)" : p.api === "npapi" ? " (experimental)" : ""),
           p.path);
         option.disabled = !p.usable;
         option.title = p.path;

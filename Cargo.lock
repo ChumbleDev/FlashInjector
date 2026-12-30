@@ -3010,6 +3010,7 @@ dependencies = [
  "http-reqwest",
  "libc",
  "lz4_flex",
+ "npapi-host",
  "parking_lot",
  "player-core",
  "player-ui-traits",

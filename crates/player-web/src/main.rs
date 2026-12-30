@@ -35,6 +35,8 @@
 //! ```
 
 mod http_fetch;
+#[cfg(windows)]
+mod npapi;
 mod protocol;
 mod qoi_encode;
 mod script_bridge;
@@ -609,6 +611,23 @@ fn handle_command(
                 if let Some(rewriter) = WEB_URL_REWRITE.get() {
                     tracing::info!("URL rewriter JS callback set (object_id={})", cb_id);
                     rewriter.set_js_callback(cb_id);
+                }
+            }
+
+            // NPAPI plugins have their own loop, which lasts until the tab
+            // closes.
+            #[cfg(windows)]
+            {
+                let chosen = cmd["settings"]["flashPluginPath"].as_str().unwrap_or("");
+                let chosen = std::path::Path::new(chosen);
+                if !player.is_plugin_loaded() && player_core::plugins::is_npapi(chosen) {
+                    return match npapi::run(chosen, cmd) {
+                        Ok(()) => false,
+                        Err(error) => {
+                            let _ = protocol::send_host_message(&protocol::HostMessage::Error(&error));
+                            true
+                        }
+                    };
                 }
             }
 

@@ -143,6 +143,24 @@ fn is_http_url_blocked(url: &str, host: &str) -> bool {
     }
 }
 
+/// Fetch a whole http, https or file URL, under the same sandbox and rewrite
+/// rules as requests made by a plugin. For hosts that are not PPAPI.
+pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    if !["http://", "https://", "file://"].iter().any(|s| url.starts_with(s)) {
+        return Err(format!("unsupported address: {url}"));
+    }
+    let mut response = perform_url_open(url, "GET", "", None, true, None)
+        .map_err(|e| format!("cannot open {url} (error {e})"))?;
+    if response.status_code >= 400 {
+        return Err(format!("cannot open {url}: {}", response.status_line));
+    }
+    let mut data = Vec::new();
+    response.body.read_to_end(&mut data).map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
 /// Perform URL loading: file paths, http/https (via the configured
 /// [`HttpRequestProvider`]), or crossdomain.xml interception.
 ///

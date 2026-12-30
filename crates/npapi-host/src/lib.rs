@@ -1,13 +1,15 @@
 //! A minimal NPAPI host for windowless plugins (Windows).
 //!
 //! NPAPI is single-threaded: create and drive an [`Instance`] on one thread.
-//! Scripting (NPRuntime), URL requests, input and audio control are not
-//! implemented yet.
+//! Scripting (NPRuntime), URL requests and audio control are not implemented
+//! yet.
 
 #![cfg(windows)]
 
 mod browser;
 pub mod ffi;
+mod input;
+mod pointer;
 
 /// Print each step to stderr when `NPAPI_TRACE` is set.
 macro_rules! trace {
@@ -25,6 +27,7 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
 use ffi::*;
+pub use input::Cursor;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -56,6 +59,8 @@ impl Plugin {
             let get_entry_points: Entry<NPPluginFuncs> = std::mem::transmute(symbol(b"NP_GetEntryPoints\0")?);
             let initialize: Entry<NPNetscapeFuncs> = std::mem::transmute(symbol(b"NP_Initialize\0")?);
             let shutdown = symbol(b"NP_Shutdown\0").ok().map(|f| std::mem::transmute(f));
+
+            pointer::redirect(module.cast());
 
             // Entry points first: Flash on Windows expects this order.
             let mut browser = Box::new(browser::functions());
@@ -132,6 +137,18 @@ impl Drop for Canvas {
     }
 }
 
+fn drawable(canvas: &Canvas) -> NPWindow {
+    NPWindow {
+        window: canvas.dc.cast(),
+        x: 0,
+        y: 0,
+        width: canvas.width as u32,
+        height: canvas.height as u32,
+        clip: NPRect { top: 0, left: 0, bottom: canvas.height as u16, right: canvas.width as u16 },
+        kind: NP_WINDOW_DRAWABLE,
+    }
+}
+
 /// One running plugin instance with its offscreen drawing surface.
 pub struct Instance<'a> {
     plugin: &'a Plugin,
@@ -163,15 +180,7 @@ impl<'a> Instance<'a> {
             newp(mime.as_ptr(), &mut *npp, NP_EMBED, argn.len() as i16, argn.as_ptr(), argv.as_ptr(), null_mut())
         })?;
 
-        let window = Box::new(NPWindow {
-            window: canvas.dc.cast(),
-            x: 0,
-            y: 0,
-            width: width as u32,
-            height: height as u32,
-            clip: NPRect { top: 0, left: 0, bottom: height as u16, right: width as u16 },
-            kind: NP_WINDOW_DRAWABLE,
-        });
+        let window = Box::new(drawable(&canvas));
         let mut instance = Self { plugin, npp, window, canvas };
         instance.set_window()?;
         Ok(instance)
@@ -236,15 +245,39 @@ impl<'a> Instance<'a> {
     pub fn run(&mut self, duration: Duration) {
         let end = Instant::now() + duration;
         while Instant::now() < end {
-            unsafe {
-                let mut message: MSG = std::mem::zeroed();
-                while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                }
-            }
-            browser::run_pending();
+            self.pump();
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Handle whatever is waiting, without blocking.
+    pub fn pump(&mut self) {
+        unsafe {
+            let mut message: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        browser::run_pending();
+    }
+
+    /// Whether the plugin has asked to be repainted since the last call.
+    pub fn take_invalidated(&mut self) -> bool {
+        browser::take_invalidated()
+    }
+
+    pub fn resize(&mut self, width: i32, height: i32) -> Result<(), String> {
+        self.canvas = Canvas::new(width, height)?;
+        *self.window = drawable(&self.canvas);
+        self.set_window()
+    }
+
+    /// Deliver a window message, as a browser does for windowless plugins.
+    pub fn send_event(&mut self, message: u32, wparam: usize, lparam: usize) {
+        if let Some(handle) = self.plugin.funcs.event {
+            let mut event = NPEvent { event: message as u16, wparam, lparam };
+            unsafe { handle(&mut *self.npp, (&mut event as *mut NPEvent).cast()) };
         }
     }
 

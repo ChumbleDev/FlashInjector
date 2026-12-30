@@ -139,6 +139,15 @@ The extension replaces Flash on every site. Per-site opt-in is not built yet.
 - Only PPAPI DLLs matching the host (64-bit) can be chosen. 32-bit ones need a 32-bit host,
   which needs the `i686-pc-windows-msvc` Rust target.
 
+## NPAPI status
+
+- Settings > Manage Plugins lists NPAPI Flash as experimental. Picking it routes playback through
+  `crates/npapi-host`. "Automatic" still uses PPAPI.
+- Works: drawing, hover, left click, typing, loading a SWF from a file or web address.
+- Missing: loading further files, page scripting, the right-click menu, audio control.
+- Windowless plugins only. Java, and probably Shockwave, need a real (hidden) window.
+- `test/input.swf` (built by `test/make_input_swf.py`) checks mouse and keyboard input.
+
 ## Other plugins
 
 The existing host speaks PPAPI. Silverlight, Java applets and Shockwave were not PPAPI

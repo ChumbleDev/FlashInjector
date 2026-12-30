@@ -13,7 +13,7 @@ pub struct PluginInfo {
     pub version: String,
     /// `"x64"`, `"x86"`, `"arm64"` or `"unknown"`.
     pub arch: &'static str,
-    /// Whether this process can load it (PPAPI and matching architecture).
+    /// Whether this process can load it (matching architecture).
     pub usable: bool,
 }
 
@@ -104,7 +104,7 @@ pub fn list_installed() -> Vec<PluginInfo> {
             };
             let arch = pe_arch(&path).unwrap_or("unknown");
             found.push(PluginInfo {
-                usable: api == "ppapi" && is_loadable(&path),
+                usable: (api == "ppapi" || cfg!(windows)) && is_loadable(&path),
                 version: file_version(&path).unwrap_or_default(),
                 api,
                 arch,
@@ -120,9 +120,16 @@ fn version_key(version: &str) -> Vec<u32> {
     version.split('.').map(|part| part.parse().unwrap_or(0)).collect()
 }
 
-/// The newest installed plugin this process can load.
+/// Whether the file name marks an NPAPI plugin, such as `NPSWF64.dll`.
+pub fn is_npapi(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("np"))
+}
+
+/// The newest installed PPAPI plugin this process can load. NPAPI support is
+/// experimental, so it is only used when chosen.
 pub fn newest_usable() -> Option<PathBuf> {
-    list_installed().into_iter().find(|p| p.usable).map(|p| p.path)
+    list_installed().into_iter().find(|p| p.usable && p.api == "ppapi").map(|p| p.path)
 }
 
 #[cfg(test)]

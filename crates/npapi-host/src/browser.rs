@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,17 @@ thread_local! {
 
 /// Calls queued by `NPN_PluginThreadAsyncCall`, which any thread may use.
 static ASYNC_CALLS: Mutex<Vec<(unsafe extern "C" fn(*mut c_void), usize)>> = Mutex::new(Vec::new());
+
+/// Set when the plugin asks to be repainted.
+static INVALIDATED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn invalidate(_: *mut NPP_t, _: *const c_void) {
+    INVALIDATED.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn take_invalidated() -> bool {
+    INVALIDATED.swap(false, Ordering::Relaxed)
+}
 
 /// Interned names behind `NPIdentifier` values.
 static IDENTIFIERS: Mutex<Vec<&'static Identifier>> = Mutex::new(Vec::new());
@@ -83,6 +95,22 @@ unsafe extern "C" fn mem_free(memory: *mut c_void) {
     unsafe { LocalFree(memory.cast()) };
 }
 
+/// A window that is never shown, at the screen's origin.
+pub(crate) fn hidden_window() -> usize {
+    let mut window = HIDDEN_WINDOW.get();
+    if window == 0 {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        window = unsafe {
+            CreateWindowExW(
+                0, class.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 1, 1,
+                null_mut(), null_mut(), null_mut(), std::ptr::null(),
+            )
+        } as usize;
+        HIDDEN_WINDOW.set(window);
+    }
+    window
+}
+
 unsafe extern "C" fn get_value(_: *mut NPP_t, variable: i32, out: *mut c_void) -> NPError {
     trace!("NPN_GetValue({variable})");
     if out.is_null() {
@@ -90,18 +118,7 @@ unsafe extern "C" fn get_value(_: *mut NPP_t, variable: i32, out: *mut c_void) -
     }
     match variable {
         // NPNVnetscapeWindow: a parent for dialogs.
-        3 => unsafe {
-            let mut window = HIDDEN_WINDOW.get();
-            if window == 0 {
-                let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-                window = CreateWindowExW(
-                    0, class.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 1, 1,
-                    null_mut(), null_mut(), null_mut(), std::ptr::null(),
-                ) as usize;
-                HIDDEN_WINDOW.set(window);
-            }
-            *out.cast::<usize>() = window;
-        },
+        3 => unsafe { *out.cast::<usize>() = hidden_window() },
         // NPNVSupportsWindowless
         17 => unsafe { *out.cast::<u8>() = 1 },
         // NPNVprivateModeBool
@@ -217,6 +234,8 @@ pub(crate) fn functions() -> NPNetscapeFuncs {
     table[8] = mem_alloc as *const c_void;
     table[9] = mem_free as *const c_void;
     table[16] = get_value as *const c_void;
+    table[18] = invalidate as *const c_void; // InvalidateRect
+    table[19] = invalidate as *const c_void; // InvalidateRegion
     table[21] = string_identifier as *const c_void;
     table[22] = string_identifiers as *const c_void;
     table[23] = int_identifier as *const c_void;
