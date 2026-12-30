@@ -1,0 +1,37 @@
+<!doctype html>
+<title>Silverlight install check</title>
+<div id="host"></div>
+<pre id="log"></pre>
+<script>
+  function log(line) { document.getElementById('log').textContent += line + '\n'; }
+  function onPluginLoaded() { log('plugin loaded'); }
+  function onLoaded() { log('XAML loaded'); }
+  function onPress() {}
+  function onError() { log('Silverlight error'); }
+
+  // The test Silverlight.js makes outside Internet Explorer: the plugin's
+  // description holds its version.
+  function isInstalled(required) {
+    var plugin = navigator.plugins['Silverlight Plug-In'];
+    if (!plugin) return false;
+    var have = plugin.description.split('.').map(Number);
+    var want = required.split('.').map(Number);
+    for (var i = 0; i < want.length; i++) {
+      if (have[i] !== want[i]) return have[i] > want[i];
+    }
+    return true;
+  }
+
+  if (isInstalled('5.0.61118.0')) {
+    log('Silverlight detected');
+    document.getElementById('host').innerHTML =
+      '<object data="data:application/x-silverlight-2," type="application/x-silverlight-2"' +
+      ' width="400" height="300">' +
+      '<param name="source" value="silverlight.xaml">' +
+      '<param name="onError" value="onError">' +
+      '<param name="onLoad" value="onPluginLoaded">' +
+      '</object>';
+  } else {
+    log('Silverlight not detected: a site would ask you to install it');
+  }
+</script>

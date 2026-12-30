@@ -272,13 +272,46 @@ function listPlugins(sendResponse) {
     host.disconnect();
   };
   host.onMessage.addListener((m) => {
-    if (m.plugins) finish({ plugins: m.plugins, silverlight: m.silverlight });
+    if (!m.plugins) return;
+    advertiseSilverlight(m.silverlight);
+    finish({ plugins: m.plugins, silverlight: m.silverlight });
   });
   host.onDisconnect.addListener(() => {
     finish({ error: chrome.runtime.lastError?.message || "Native host exited" });
   });
   host.postMessage({ type: "listPlugins" });
 }
+
+/**
+ * Let pages see Silverlight while it is installed, so their install check
+ * passes. Registration lasts across browser restarts.
+ */
+async function advertiseSilverlight(installed) {
+  const id = "silverlight-detect";
+  try {
+    const registered = await chrome.scripting.getRegisteredContentScripts({ ids: [id] });
+    const wanted = !!installed && installed.version.startsWith("5.");
+    if (wanted && !registered.length) {
+      await chrome.scripting.registerContentScripts([{
+        id,
+        js: ["silverlight-detect.js"],
+        matches: ["<all_urls>"],
+        allFrames: true,
+        runAt: "document_start",
+        world: "MAIN",
+      }]);
+    } else if (!wanted && registered.length) {
+      await chrome.scripting.unregisterContentScripts({ ids: [id] });
+    }
+  } catch (error) {
+    // Two replies at once can both try to register.
+    console.warn("[Flash Player] Silverlight detection:", error.message);
+  }
+}
+
+// Also opening the settings re-checks, after Silverlight is added or removed.
+chrome.runtime.onInstalled.addListener(() => listPlugins(() => {}));
+chrome.runtime.onStartup.addListener(() => listPlugins(() => {}));
 
 // "flashinjector" in the address bar opens the built-in player.
 chrome.omnibox.onInputEntered.addListener((text) => {

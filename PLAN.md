@@ -155,7 +155,10 @@ The extension replaces Flash on every site. Per-site opt-in is not built yet.
 - Silverlight 5 works on web pages: XAML and compiled XAP apps, mouse, typing and calls to page
   functions. The installed copy is used automatically for Silverlight `<object>` and `<embed>`
   elements. `test/silverlight.html` and `test/silverlight-xap.html` check it.
-- Silverlight gaps: sites that use `Silverlight.js` see it as not installed; page script cannot
+- While Silverlight is installed, pages see it in `navigator.plugins`, which is what
+  `Silverlight.js` checks (`test/silverlight-check.html`). Tested with a copy of that check,
+  not with `Silverlight.js` itself.
+- Silverlight gaps: page script cannot
   call into the plugin; the built-in player does not open XAP files; sound, video and
   networking apps are untested.
 - `test/input.swf` (built by `test/make_input_swf.py`) checks mouse and keyboard input.
