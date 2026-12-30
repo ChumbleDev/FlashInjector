@@ -543,6 +543,14 @@ fn handle_command(
     let msg_type = cmd["type"].as_str().unwrap_or("");
 
     match msg_type {
+        "stashFile" => {
+            let reply = match stash_file(cmd) {
+                Ok(path) => serde_json::json!({ "path": path.to_string_lossy() }),
+                Err(error) => serde_json::json!({ "error": error }),
+            };
+            let _ = protocol::send_json(&reply);
+        }
+
         "listPlugins" => {
             let plugins: Vec<serde_json::Value> = player_core::plugins::list_installed()
                 .into_iter()
@@ -2082,4 +2090,52 @@ impl player_ui_traits::CookieProvider for WebCookieProvider {
             "cookies": set_cookie_headers,
         }));
     }
+}
+
+/// Save one chunk of a file picked in the extension, which cannot see the
+/// file's path, and return where the copy is.
+fn stash_file(cmd: &serde_json::Value) -> Result<std::path::PathBuf, String> {
+    use base64::Engine;
+    use std::io::Write;
+
+    const MAX_SIZE: u64 = 512 * 1024 * 1024;
+
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(cmd["data"].as_str().unwrap_or(""))
+        .map_err(|e| e.to_string())?;
+    let offset = cmd["offset"].as_u64().ok_or("missing offset")?;
+    if offset.saturating_add(data.len() as u64) > MAX_SIZE {
+        return Err("file is too large".into());
+    }
+
+    // Keep only safe characters: this becomes a file name on disk.
+    let clean = |key: &str| -> String {
+        cmd[key]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' })
+            .collect()
+    };
+    let name = clean("name");
+    if !name.to_ascii_lowercase().ends_with(".swf") {
+        return Err("only .swf files can be loaded".into());
+    }
+
+    let dir = std::env::temp_dir().join("FlashInjector");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{}-{}", clean("id"), name));
+
+    let mut options = std::fs::OpenOptions::new();
+    if offset == 0 {
+        options.write(true).create(true).truncate(true);
+    } else {
+        options.append(true);
+    }
+    let mut file = options.open(&path).map_err(|e| e.to_string())?;
+    if file.metadata().map_err(|e| e.to_string())?.len() != offset {
+        return Err("file arrived out of order".into());
+    }
+    file.write_all(&data).map_err(|e| e.to_string())?;
+    Ok(path)
 }

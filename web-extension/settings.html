@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=400">
-  <title>Clean Flash Settings</title>
+  <title>FlashInjector Settings</title>
   <link rel="stylesheet" href="settings.css">
 </head>
 <body>
@@ -15,26 +15,12 @@
     <div class="tab-bar">
       <button class="tab-btn active" data-tab="general">General</button>
       <button class="tab-btn" data-tab="sandboxing">Sandboxing</button>
+      <button class="tab-btn" data-tab="plugins">Manage Plugins</button>
       <button class="tab-btn" data-tab="advanced">Advanced</button>
     </div>
 
     <!-- ============ General tab ============ -->
     <div class="tab-content active" id="tab-general">
-
-      <section class="settings-group">
-        <h2>Flash version</h2>
-        <div class="setting-row">
-          <select id="flashVersion" style="width:100%">
-            <option value="">Automatic (newest installed)</option>
-          </select>
-        </div>
-        <div class="setting-row">
-          <input type="text" id="flashPluginPath" style="width:100%"
-                 placeholder="Or a full path to a pepflashplayer DLL">
-        </div>
-        <p class="reload-notice" id="flashVersionStatus">Put extra versions in %LOCALAPPDATA%\FlashInjector\plugins</p>
-        <p class="reload-notice"><a href="player.html" target="_blank">Open the FlashInjector player</a></p>
-      </section>
 
       <!-- Compatibility -->
       <section class="settings-group">
@@ -308,6 +294,37 @@
 
     </div>
 
+    <!-- ============ Manage Plugins tab ============ -->
+    <div class="tab-content" id="tab-plugins">
+
+      <h2 class="plugin-category">Adobe Flash</h2>
+
+      <section class="settings-group">
+        <h2>Flash Versions</h2>
+        <div class="setting-row">
+          <select id="flashVersion">
+            <option value="">Automatic (newest installed)</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <input type="text" class="text-input" id="flashPluginPath"
+                 placeholder="Or a full path to a pepflashplayer DLL">
+        </div>
+        <p class="reload-notice" id="flashVersionStatus">Put extra versions in %LOCALAPPDATA%\FlashInjector\plugins</p>
+      </section>
+
+      <section class="settings-group">
+        <h2>Flash Preview</h2>
+        <div id="previewStage" class="preview-stage">No SWF loaded</div>
+        <button type="button" class="wide-btn" id="previewLoad">Load SWF</button>
+        <input type="text" class="text-input" id="previewUrl" placeholder="SWF URL (leave empty to pick a file)">
+        <input type="file" id="previewFile" accept=".swf" hidden>
+        <p class="reload-notice" id="previewStatus"></p>
+        <button type="button" class="wide-btn secondary" id="previewOpenTab">Open Flash Preview in another tab</button>
+      </section>
+
+    </div>
+
     <!-- ============ Advanced tab ============ -->
     <div class="tab-content" id="tab-advanced">
 
@@ -351,5 +368,7 @@
   </div>
 
   <script src="settings.js"></script>
+  <script src="swf-source.js"></script>
+  <script src="preview.js"></script>
 </body>
 </html>

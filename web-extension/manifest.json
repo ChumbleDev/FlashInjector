@@ -51,7 +51,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["settings.html", "settings.css", "settings.js"],
+      "resources": ["settings.html", "settings.css", "settings.js", "swf-source.js", "preview.js"],
       "matches": ["<all_urls>"]
     }
   ],

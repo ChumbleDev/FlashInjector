@@ -128,11 +128,14 @@ The extension replaces Flash on every site. Per-site opt-in is not built yet.
 ## Player and versions
 
 - Type `flashinjector`, press Tab in the address bar, then enter a `.swf` address or path. The
-  settings popup also links to the player. Chrome does not let an extension define a
+  Flash Preview panel also opens the player. Chrome does not let an extension define a
   `flashinjector://` address.
-- Settings lists the Flash DLLs it finds, plus any in `%LOCALAPPDATA%\FlashInjector\plugins`,
-  and takes a full path. That choice wins over `FLASH_PLUGIN_PATH`, which wins over the newest
+- Settings > Manage Plugins > Adobe Flash has the version list and a preview panel. The version
+  list shows the Flash DLLs found, plus any in `%LOCALAPPDATA%\FlashInjector\plugins`, and
+  takes a full path. That choice wins over `FLASH_PLUGIN_PATH`, which wins over the newest
   installed.
+- A SWF picked from disk is copied to `%TEMP%\FlashInjector`, because Chrome hides a picked
+  file's path. Files it loads by relative path are not found; type the full path for those.
 - Only PPAPI DLLs matching the host (64-bit) can be chosen. 32-bit ones need a 32-bit host,
   which needs the `i686-pc-windows-msvc` Rust target.
 
