@@ -1,8 +1,7 @@
 //! A minimal NPAPI host for windowless plugins (Windows).
 //!
 //! NPAPI is single-threaded: create and drive an [`Instance`] on one thread.
-//! Scripting (NPRuntime), URL requests and audio control are not implemented
-//! yet.
+//! URL requests and audio control are not implemented yet.
 
 #![cfg(windows)]
 
@@ -10,6 +9,7 @@ mod browser;
 pub mod ffi;
 mod input;
 mod pointer;
+mod script;
 
 /// Print each step to stderr when `NPAPI_TRACE` is set.
 macro_rules! trace {
@@ -28,6 +28,8 @@ use std::time::{Duration, Instant};
 
 use ffi::*;
 pub use input::Cursor;
+pub use player_ui_traits::ScriptProvider;
+pub use script::set_page;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH};
@@ -279,6 +281,29 @@ impl<'a> Instance<'a> {
         if let Some(handle) = self.plugin.funcs.event {
             let mut event = NPEvent { event: message as u16, wparam, lparam };
             unsafe { handle(&mut *self.npp, (&mut event as *mut NPEvent).cast()) };
+        }
+    }
+
+    /// Run an ExternalInterface call from the page, as Flash's `CallFunction`
+    /// method takes it. False if the plugin offers no such method.
+    pub fn call_function(&mut self, xml: &str) -> bool {
+        // NPPVpluginScriptableNPObject, through NPP_GetValue.
+        const SCRIPTABLE: i32 = 15;
+        let get_value = self.plugin.funcs.rest[2];
+        if get_value.is_null() {
+            return false;
+        }
+        type GetValue = unsafe extern "C" fn(*mut NPP_t, i32, *mut c_void) -> NPError;
+        let get_value: GetValue = unsafe { std::mem::transmute(get_value) };
+        let mut object: *mut script::NPObject = null_mut();
+        let error = unsafe { get_value(&mut *self.npp, SCRIPTABLE, (&mut object as *mut *mut script::NPObject).cast()) };
+        if error != NPERR_NO_ERROR || object.is_null() {
+            return false;
+        }
+        unsafe {
+            let ok = script::call_with_string(object, "CallFunction", xml);
+            script::release_object(object);
+            ok
         }
     }
 

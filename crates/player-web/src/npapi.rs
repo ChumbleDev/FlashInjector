@@ -1,8 +1,7 @@
 //! Runs an NPAPI plugin behind the same protocol as the PPAPI player.
 //!
 //! Experimental: it draws and takes mouse and keyboard input. Audio goes
-//! straight to the system, and the plugin cannot load further files or talk
-//! to the page.
+//! straight to the system, and the plugin cannot load further files.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -12,6 +11,7 @@ use serde_json::Value;
 
 use crate::protocol::{self, HostMessage};
 use crate::qoi_encode::qoi_encode_bgra;
+use crate::script_bridge::WebScriptProvider;
 
 const FLASH_MIME: &str = "application/x-shockwave-flash";
 
@@ -39,6 +39,13 @@ pub fn run(plugin: &Path, open: &Value) -> Result<(), String> {
         .filter(|(name, _)| !name.eq_ignore_ascii_case("wmode"))
         .collect();
     params.push(("wmode", "opaque"));
+
+    // Plugins script the page from their first call, and the answers arrive
+    // through the reader thread.
+    crate::start_reader();
+    if let Some(bridge) = crate::SCRIPT_BRIDGE.get() {
+        npapi_host::set_page(Box::new(WebScriptProvider::new(bridge.clone())));
+    }
 
     let plugin = Plugin::load(plugin)?;
     let mut instance = Instance::new(&plugin, FLASH_MIME, &params, width, height)?;
@@ -87,6 +94,11 @@ pub fn run(plugin: &Path, open: &Value) -> Result<(), String> {
                     _ => instance.text(&char::from_u32(key).map(String::from).unwrap_or_default()),
                 },
                 "focus" => instance.focus(cmd["hasFocus"].as_bool().unwrap_or(true)),
+                "callFunction" => {
+                    if !instance.call_function(cmd["xml"].as_str().unwrap_or("")) {
+                        tracing::debug!("callFunction: the plugin did not take the call");
+                    }
+                }
                 "close" | "eof" => return Ok(()),
                 _ => {}
             }

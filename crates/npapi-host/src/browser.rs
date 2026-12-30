@@ -12,6 +12,7 @@ use windows_sys::Win32::System::Memory::{LocalAlloc, LMEM_ZEROINIT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
 
 use crate::ffi::*;
+use crate::script;
 use crate::trace;
 
 const USER_AGENT: &CStr = c"Mozilla/5.0 (Windows NT 10.0; rv:52.0) Gecko/20100101 Firefox/52.0";
@@ -48,7 +49,7 @@ pub(crate) fn take_invalidated() -> bool {
 static IDENTIFIERS: Mutex<Vec<&'static Identifier>> = Mutex::new(Vec::new());
 
 #[derive(PartialEq)]
-enum Identifier {
+pub(crate) enum Identifier {
     Name(CString),
     Number(i32),
 }
@@ -87,11 +88,11 @@ unsafe extern "C" fn user_agent(_: *mut NPP_t) -> *const c_char {
     USER_AGENT.as_ptr()
 }
 
-unsafe extern "C" fn mem_alloc(size: u32) -> *mut c_void {
+pub(crate) unsafe extern "C" fn mem_alloc(size: u32) -> *mut c_void {
     unsafe { LocalAlloc(LMEM_ZEROINIT, size as usize).cast() }
 }
 
-unsafe extern "C" fn mem_free(memory: *mut c_void) {
+pub(crate) unsafe extern "C" fn mem_free(memory: *mut c_void) {
     unsafe { LocalFree(memory.cast()) };
 }
 
@@ -119,6 +120,14 @@ unsafe extern "C" fn get_value(_: *mut NPP_t, variable: i32, out: *mut c_void) -
     match variable {
         // NPNVnetscapeWindow: a parent for dialogs.
         3 => unsafe { *out.cast::<usize>() = hidden_window() },
+        // NPNVWindowNPObject and NPNVPluginElementNPObject, both retained.
+        15 | 16 => {
+            let object = if variable == 15 { script::window_object() } else { script::element_object() };
+            if object.is_null() {
+                return NPERR_GENERIC_ERROR;
+            }
+            unsafe { *out.cast() = object };
+        }
         // NPNVSupportsWindowless
         17 => unsafe { *out.cast::<u8>() = 1 },
         // NPNVprivateModeBool
@@ -126,6 +135,10 @@ unsafe extern "C" fn get_value(_: *mut NPP_t, variable: i32, out: *mut c_void) -
         _ => return NPERR_GENERIC_ERROR,
     }
     NPERR_NO_ERROR
+}
+
+pub(crate) fn name_identifier(name: &str) -> *const c_void {
+    intern(Identifier::Name(CString::new(name.replace('\0', "")).unwrap_or_default()))
 }
 
 unsafe extern "C" fn string_identifier(name: *const c_char) -> *const c_void {
@@ -245,9 +258,11 @@ pub(crate) fn functions() -> NPNetscapeFuncs {
     table[43] = async_call as *const c_void;
     table[48] = schedule_timer as *const c_void;
     table[49] = unschedule_timer as *const c_void;
-    NPNetscapeFuncs {
+    let mut funcs = NPNetscapeFuncs {
         size: size_of::<NPNetscapeFuncs>() as u16,
         version: 27,
         functions: table,
-    }
+    };
+    script::install(&mut funcs);
+    funcs
 }

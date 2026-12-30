@@ -1,0 +1,14 @@
+<!doctype html>
+<title>Page scripting test</title>
+<embed id="movie" name="movie" src="script.swf" type="application/x-shockwave-flash"
+       width="400" height="300" allowScriptAccess="always">
+<pre id="log"></pre>
+<script>
+  function log(line) { document.getElementById('log').textContent += line + '\n'; }
+  function pageHello(message) { log('pageHello: ' + message); return 'hello back'; }
+  function pageGot(message) { log('pageGot: ' + message); }
+  setTimeout(function () {
+    try { document.getElementById('movie').fromPage('from page'); log('called fromPage'); }
+    catch (error) { log('call failed: ' + error.message); }
+  }, 6000);
+</script>

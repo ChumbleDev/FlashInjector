@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Minimal NPAPI host: runs a windowless plugin and captures what it draws"
 
+[dependencies]
+player-ui-traits = { path = "../player-ui-traits" }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

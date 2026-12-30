@@ -433,9 +433,28 @@ static FIRST_COMMAND: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 
 /// Lazily-initialized channel that receives messages from a background reader.
 fn try_read_command() -> Option<serde_json::Value> {
+    let rx = start_reader();
+
+    if let Some(first) = FIRST_COMMAND.lock().take() {
+        return Some(first);
+    }
+    let guard = rx.lock();
+    match guard.try_recv() {
+        Ok(Some(msg)) => Some(msg),
+        Ok(None) => {
+            // EOF sentinel - signal shutdown.
+            Some(json!({"type": "eof"}))
+        }
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(json!({"type": "eof"})),
+    }
+}
+
+/// Start the stdin reader, once. `jsResponse` messages only arrive with it running.
+fn start_reader() -> &'static Mutex<mpsc::Receiver<Option<serde_json::Value>>> {
     static RX: OnceLock<Mutex<mpsc::Receiver<Option<serde_json::Value>>>> = OnceLock::new();
 
-    let rx = RX.get_or_init(|| {
+    RX.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
         let bridge = SCRIPT_BRIDGE.get().cloned();
         let audio_input = WEB_AUDIO_INPUT.get().cloned();
@@ -498,21 +517,7 @@ fn try_read_command() -> Option<serde_json::Value> {
             })
             .expect("failed to spawn stdin reader thread");
         Mutex::new(rx)
-    });
-
-    if let Some(first) = FIRST_COMMAND.lock().take() {
-        return Some(first);
-    }
-    let guard = rx.lock();
-    match guard.try_recv() {
-        Ok(Some(msg)) => Some(msg),
-        Ok(None) => {
-            // EOF sentinel - signal shutdown.
-            Some(json!({"type": "eof"}))
-        }
-        Err(mpsc::TryRecvError::Empty) => None,
-        Err(mpsc::TryRecvError::Disconnected) => Some(json!({"type": "eof"})),
-    }
+    })
 }
 
 // ===========================================================================

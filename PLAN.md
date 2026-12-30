@@ -145,10 +145,17 @@ The extension replaces Flash on every site. Per-site opt-in is not built yet.
 - Settings > Manage Plugins lists NPAPI Flash as experimental. Picking it routes playback through
   `crates/npapi-host`. "Automatic" still uses PPAPI.
 - Works: drawing, hover, left click, typing, loading a SWF from a file or web address.
-- Missing: loading further files, page scripting, the right-click menu, audio control.
+- Page scripting (NPRuntime) works: the plugin reaches the real page through the same requests
+  PPAPI uses, and the page can call `ExternalInterface` callbacks. As with PPAPI, calls from
+  the page return nothing, because native messaging cannot answer synchronously.
+- Missing: loading further files, `javascript:` URLs, the right-click menu, audio control.
 - Windowless plugins only. Java, and probably Shockwave, need a real (hidden) window.
-- Silverlight 5 (32-bit) loads and initialises, then `NPP_New` fails: it needs page scripting.
+- Silverlight 5 (32-bit) loads and asks the page for `document`. Against a stand-in page it
+  then fails in `NPP_New`; it has not been run against a real one, since the extension does not
+  yet detect or list Silverlight. Page script cannot call into it synchronously.
 - `test/input.swf` (built by `test/make_input_swf.py`) checks mouse and keyboard input.
+- `test/scripting.html` with `test/script.swf` (built by `test/make_script_swf.py`) checks calls
+  between movie and page. Serve `test` over HTTP to use it.
 
 ## Other plugins
 
@@ -163,8 +170,7 @@ draws a SWF to a picture:
 cargo run --release -p npapi-host --bin npapi-shot -- "$env:WINDIR\System32\Macromed\Flash\NPSWF64_34_0_0_330.dll" test\test.swf shot.bmp
 ```
 
-It is not connected to the extension, and has no input, audio control, URL loading or
-scripting. Silverlight is installed on the development machine but is 32-bit only. Shockwave,
+Silverlight is installed on the development machine but is 32-bit only. Shockwave,
 Authorware and Java are not installed, so none of those four has been tried.
 
 ```
