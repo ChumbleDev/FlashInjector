@@ -159,6 +159,18 @@
     <!-- ============ Sandboxing tab ============ -->
     <div class="tab-content" id="tab-sandboxing">
 
+      <section class="settings-group">
+        <h2>Process Sandbox</h2>
+        <div class="setting-row">
+          <label class="setting-check" data-tooltip="Applies to every plugin. The plugin cannot start programs, change your files or registry, or control other programs. It can still read your files and use the network. Turn off only for content you trust that needs more.">
+            <input type="checkbox" id="sandboxProcess" checked>
+            <span>Sandboxed mode</span>
+            <span class="help-icon">?</span>
+          </label>
+        </div>
+        <p class="reload-notice">Reload the page after changing this.</p>
+      </section>
+
       <!-- HTTP(s) Sandboxing -->
       <section class="settings-group">
         <h2>HTTP(s) Sandboxing</h2>

@@ -16,6 +16,17 @@
 //! - Child process creation via a Job Object with `ActiveProcessLimit = 1`
 //! - Child process creation at kernel level via `ProcessChildProcessPolicy`
 //!   (defense-in-depth, requires Windows 10 1709+)
+//!
+//! [`Mode::Strict`] adds, for processes that run untrusted content:
+//! - Low integrity, so nothing owned by the user can be written and no normal
+//!   process can be opened or sent input
+//! - No DLLs from the network or from files a low-integrity process wrote
+//! - No injected extension DLLs, and Job Object limits on the user interface
+//!
+//! It does **not** stop code from reading the user's files or using the
+//! network. That needs an AppContainer.
+
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(target_os = "linux")]
 mod inner {
@@ -99,7 +110,7 @@ mod inner {
     /// Activate the seccomp-BPF sandbox.
     ///
     /// Returns `Ok(())` on success or an `io::Error` if seccomp installation fails.
-    pub fn activate() -> io::Result<()> {
+    pub fn activate(_strict: bool) -> io::Result<()> {
         // We must be on x86-64. Other arches would need different syscall numbers.
         #[cfg(not(target_arch = "x86_64"))]
         compile_error!("seccomp sandbox currently only supports x86-64");
@@ -196,15 +207,26 @@ mod inner {
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, FALSE, HANDLE, INVALID_HANDLE_VALUE,
+        CloseHandle, GetLastError, LocalFree, FALSE, HANDLE, INVALID_HANDLE_VALUE,
     };
-    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::{
+        GetLengthSid, SetTokenInformation, TokenIntegrityLevel, SECURITY_ATTRIBUTES,
+        SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, JOBOBJECT_BASIC_LIMIT_INFORMATION,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+        JobObjectBasicUIRestrictions, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+        JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
+        JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_HANDLES,
+        JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcessToken, ProcessExtensionPointDisablePolicy,
+        ProcessImageLoadPolicy, SetProcessMitigationPolicy, PROCESS_MITIGATION_POLICY,
+    };
 
     /// Create a Job Object that limits the current process to a single active
     /// process (itself), effectively preventing any child process creation.
@@ -259,13 +281,8 @@ mod inner {
     ///
     /// - `ProcessChildProcessPolicy`: tells the kernel to block child process
     ///   creation at the process level (defense-in-depth alongside the Job Object).
-    /// - `ProcessSignaturePolicy`: blocks loading of DLLs that are not signed by
-    ///   Microsoft, the Windows Store, or the WHQL - prevents the plugin from
-    ///   loading arbitrary native code via `LoadLibrary`.
     fn apply_mitigation_policies() -> io::Result<()> {
-        use windows_sys::Win32::System::Threading::{
-            SetProcessMitigationPolicy, ProcessChildProcessPolicy,
-        };
+        use windows_sys::Win32::System::Threading::ProcessChildProcessPolicy;
 
         // --- Block child processes (defense-in-depth) ---
         #[repr(C)]
@@ -304,19 +321,119 @@ mod inner {
         Ok(())
     }
 
+    /// Where a low-integrity process may write: `LocalLow\FlashInjector`.
+    pub fn low_dir() -> Option<std::path::PathBuf> {
+        static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            let profile = std::env::var_os("USERPROFILE")?;
+            Some(std::path::Path::new(&profile).join("AppData").join("LocalLow").join("FlashInjector"))
+        })
+        .clone()
+    }
+
+    /// Keep the plugin's temporary files where it can still write them.
+    fn move_temp() -> io::Result<()> {
+        let temp = low_dir()
+            .ok_or_else(|| io::Error::other("USERPROFILE is not set"))?
+            .join("Temp");
+        std::fs::create_dir_all(&temp)?;
+        std::env::set_var("TEMP", &temp);
+        std::env::set_var("TMP", &temp);
+        Ok(())
+    }
+
+    /// Limits that are worth having but that Windows refuses in some nested
+    /// jobs, so failing to set them is not fatal.
+    fn limit_user_interface() {
+        unsafe {
+            let job: HANDLE = CreateJobObjectW(ptr::null::<SECURITY_ATTRIBUTES>(), ptr::null());
+            if job.is_null() {
+                return;
+            }
+            let limits = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+                UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP
+                    | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+                    | JOB_OBJECT_UILIMIT_EXITWINDOWS
+                    | JOB_OBJECT_UILIMIT_HANDLES
+                    | JOB_OBJECT_UILIMIT_READCLIPBOARD
+                    | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
+            };
+            let set = SetInformationJobObject(
+                job,
+                JobObjectBasicUIRestrictions,
+                &limits as *const _ as *const _,
+                mem::size_of_val(&limits) as u32,
+            ) != FALSE
+                && AssignProcessToJobObject(job, GetCurrentProcess()) != FALSE;
+            if !set {
+                tracing::warn!("UI limits not applied: {}", io::Error::last_os_error());
+                CloseHandle(job);
+            }
+            // Otherwise the job must stay open for as long as the process.
+        }
+    }
+
+    fn set_policy(policy: PROCESS_MITIGATION_POLICY, flags: u32) -> io::Result<()> {
+        let ok = unsafe {
+            SetProcessMitigationPolicy(policy, &flags as *const u32 as *const _, mem::size_of::<u32>())
+        };
+        if ok == FALSE {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Drop this process to low integrity. There is no way back.
+    fn lower_integrity() -> io::Result<()> {
+        const SE_GROUP_INTEGRITY: u32 = 0x20;
+        let low: Vec<u16> = "S-1-16-4096\0".encode_utf16().collect();
+        unsafe {
+            let mut token: HANDLE = ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_DEFAULT | TOKEN_QUERY, &mut token) == FALSE {
+                return Err(io::Error::last_os_error());
+            }
+            let mut sid = ptr::null_mut();
+            let mut result = Ok(());
+            if ConvertStringSidToSidW(low.as_ptr(), &mut sid) == FALSE {
+                result = Err(io::Error::last_os_error());
+            } else {
+                let label = TOKEN_MANDATORY_LABEL {
+                    Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: SE_GROUP_INTEGRITY },
+                };
+                let size = mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(sid);
+                if SetTokenInformation(token, TokenIntegrityLevel, &label as *const _ as *const _, size) == FALSE {
+                    result = Err(io::Error::last_os_error());
+                }
+                LocalFree(sid);
+            }
+            CloseHandle(token);
+            result
+        }
+    }
+
     /// Activate the Windows sandbox.
     ///
     /// 1. Creates a Job Object limiting active processes to 1 - blocks
     ///    `CreateProcess` and similar.
     /// 2. Sets `ProcessChildProcessPolicy` as defense-in-depth.
-    pub fn activate() -> io::Result<()> {
+    /// 3. If `strict`, adds the restrictions listed at the top of this file.
+    pub fn activate(strict: bool) -> io::Result<()> {
+        if strict {
+            move_temp()?;
+        }
         apply_job_object_sandbox()?;
         apply_mitigation_policies()?;
 
-        tracing::info!(
-            "Windows sandbox activated - process creation blocked \
-             (Job Object + mitigation policies)"
-        );
+        if strict {
+            limit_user_interface();
+            // Flags: no remote images, no low-integrity images.
+            set_policy(ProcessImageLoadPolicy, 0x1 | 0x2)?;
+            set_policy(ProcessExtensionPointDisablePolicy, 0x1)?;
+            lower_integrity()?;
+        }
+
+        tracing::info!("Windows sandbox activated (strict: {strict})");
         Ok(())
     }
 }
@@ -326,23 +443,93 @@ mod inner {
     use std::io;
 
     /// No-op on unsupported platforms.
-    pub fn activate() -> io::Result<()> {
+    pub fn activate(_strict: bool) -> io::Result<()> {
         tracing::warn!("sandbox is not supported on this platform; skipping");
         Ok(())
     }
 }
 
-/// Activate the process sandbox.
-///
-/// On Linux x86-64 this installs a seccomp-BPF filter that blocks dangerous
-/// syscalls (`execve`, `execveat`, `memfd_create`, `mmap` with `PROT_EXEC`).
-/// The filter is per-thread (flag 0, not `SECCOMP_FILTER_FLAG_TSYNC`), so
-/// threads spawned before this call are **not** affected.
-///
-/// On Windows this creates a Job Object limiting active processes to 1 and
-/// sets `ProcessChildProcessPolicy` to block child process creation.
-///
-/// On other platforms this is a no-op.
+/// How far [`activate`] restricts the process.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// No restrictions, like the original plugins.
+    Off,
+    /// No child processes (and on Linux, the seccomp filter).
+    Basic,
+    /// For running web content. Only differs from `Basic` on Windows.
+    Strict,
+}
+
+static MODE: AtomicU8 = AtomicU8::new(Mode::Basic as u8);
+
+/// Choose what [`activate`] does. Call before loading a plugin.
+pub fn set_mode(mode: Mode) {
+    MODE.store(mode as u8, Ordering::SeqCst);
+}
+
+fn mode() -> Mode {
+    match MODE.load(Ordering::SeqCst) {
+        m if m == Mode::Off as u8 => Mode::Off,
+        m if m == Mode::Strict as u8 => Mode::Strict,
+        _ => Mode::Basic,
+    }
+}
+
+/// The directory to keep plugin data in while strictly sandboxed, or `None`
+/// if the usual one will do.
+pub fn data_home() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    if mode() == Mode::Strict {
+        return inner::low_dir();
+    }
+    None
+}
+
+/// NPAPI Flash keeps saved data under the user's profile, which a strictly
+/// sandboxed process cannot write. Point the profile at a folder it can,
+/// copying existing saves across once. Call after [`activate`] and before
+/// loading the plugin.
+pub fn redirect_flash_profile() -> std::io::Result<()> {
+    let Some(low) = data_home() else {
+        return Ok(());
+    };
+    let profile = low.join("Profile");
+    let roaming = profile.join("AppData").join("Roaming");
+    std::fs::create_dir_all(&roaming)?;
+    if let Some(usual) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+        let saves = std::path::Path::new("Macromedia").join("Flash Player");
+        let (from, to) = (usual.join(&saves), roaming.join(&saves));
+        if from.is_dir() && !to.exists() {
+            if let Err(e) = copy_tree(&from, &to) {
+                tracing::warn!("could not copy saved Flash data: {e}");
+            }
+        }
+    }
+    std::env::set_var("USERPROFILE", &profile);
+    std::env::set_var("APPDATA", &roaming);
+    Ok(())
+}
+
+pub(crate) fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Activate the process sandbox, as chosen with [`set_mode`]. It cannot be
+/// undone, and the caller should not run content if it fails.
 pub fn activate() -> std::io::Result<()> {
-    inner::activate()
+    match mode() {
+        Mode::Off => Ok(()),
+        mode => inner::activate(mode == Mode::Strict),
+    }
 }

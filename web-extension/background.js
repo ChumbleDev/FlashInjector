@@ -96,6 +96,28 @@ function broadcastMessage(b64) {
   }
 }
 
+// The settings that decide what content may reach, with their defaults. They
+// are always taken from extension storage: a content script keeps its copy in
+// the page's localStorage, where the page can change it.
+const PROTECTED_SETTINGS = {
+  httpSandboxMode: "blacklist",
+  httpBlacklist: [],
+  httpWhitelist: [],
+  tcpUdpSandboxMode: "blacklist",
+  tcpUdpBlacklist: [],
+  tcpUdpWhitelist: [],
+  fileWhitelistEnabled: true,
+  whitelistedFiles: [],
+  whitelistedFolders: [],
+};
+
+async function trustedSettings(fromPage) {
+  const store = chrome.storage.sync || chrome.storage.local;
+  const stored = await store.get(PROTECTED_SETTINGS);
+  const { sandbox } = await chrome.storage.local.get({ sandbox: true });
+  return { ...(fromPage || {}), ...stored, sandbox };
+}
+
 /**
  * Create a native messaging port for a SWF instance.
  *
@@ -183,6 +205,8 @@ chrome.runtime.onConnect.addListener((port) => {
       // must never come from a page or content script.
       const { flashPluginPath } = await chrome.storage.local.get({ flashPluginPath: "" });
 
+      const settings = await trustedSettings(msg.settings);
+
       instances.set(bgId, port);
 
       // Detect incognito mode from the sender tab.
@@ -211,7 +235,7 @@ chrome.runtime.onConnect.addListener((port) => {
         isPageVisible: msg.isPageVisible,
         width: msg.width,
         height: msg.height,
-        settings: { ...(msg.settings || {}), flashPluginPath },
+        settings: { ...settings, flashPluginPath },
         urlRewriterCallbackId: msg.urlRewriterCallbackId || undefined,
       });
 
@@ -232,6 +256,9 @@ chrome.runtime.onConnect.addListener((port) => {
       }
     } else {
       // Forward input events and other commands directly.
+      if (msg.type === "settingsUpdate") {
+        msg = { ...msg, settings: await trustedSettings(msg.settings) };
+      }
       if (nativePort) {
         nativePort.postMessage(msg);
       }
@@ -336,13 +363,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "settingsUpdate") {
     // Forward settings update to all connected native host instances.
     const settings = msg.settings || {};
-    for (const [, nativePort] of nativePorts) {
-      try {
-        nativePort.postMessage({ type: "settingsUpdate", settings });
-      } catch {
-        // Port may have disconnected.
+    trustedSettings(settings).then((trusted) => {
+      for (const [, nativePort] of nativePorts) {
+        try {
+          nativePort.postMessage({ type: "settingsUpdate", settings: trusted });
+        } catch {
+          // Port may have disconnected.
+        }
       }
-    }
+    });
     // Also forward to all content script tabs so they update page-script.js
     // data attribute for future page loads.
     chrome.tabs.query({}, (tabs) => {

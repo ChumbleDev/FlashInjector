@@ -51,7 +51,21 @@ pub(crate) fn data_dir() -> PathBuf {
     #[cfg(not(any(unix, windows, target_os = "macos")))]
     let base = std::env::temp_dir().to_string_lossy().into_owned();
 
-    let dir = PathBuf::from(base).join("flash-player").join("PepperFlash");
+    let usual = PathBuf::from(base).join("flash-player").join("PepperFlash");
+    // A sandboxed player cannot write there. Saved games are copied across
+    // once, before the sandbox starts, and the originals are left alone.
+    let dir = match crate::sandbox::data_home() {
+        Some(low) => {
+            let dir = low.join("PepperFlash");
+            if !dir.exists() && usual.is_dir() {
+                if let Err(e) = crate::sandbox::copy_tree(&usual, &dir) {
+                    tracing::warn!("could not copy saved Flash data: {e}");
+                }
+            }
+            dir
+        }
+        None => usual,
+    };
     let _ = filesystem::get_filesystem().create_dir(&dir.to_string_lossy());
     dir
 }

@@ -61,6 +61,14 @@ pub fn run(plugin: &Path, open: &Value) -> Result<(), String> {
         npapi_host::set_page(Box::new(WebScriptProvider::new(bridge.clone())));
     }
 
+    // Before any of the plugin's code runs.
+    ppapi_host::sandbox::activate().map_err(|e| format!("Could not start the sandbox: {e}"))?;
+
+    if !silverlight {
+        ppapi_host::sandbox::redirect_flash_profile()
+            .map_err(|e| format!("Could not prepare Flash's data folder: {e}"))?;
+    }
+
     let plugin = Plugin::load(plugin)?;
     let mut instance = Instance::new(&plugin, mime, &params, width, height)?;
     let base = open["baseUrl"].as_str().filter(|b| !b.is_empty()).unwrap_or(url).to_string();

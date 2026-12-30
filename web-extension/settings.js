@@ -633,6 +633,16 @@ function bindTooltips() {
 
 bindTooltips();
 
+// ---- Process sandbox ----
+
+(function () {
+  const box = document.getElementById("sandboxProcess");
+  chrome.storage.local.get({ sandbox: true }, (items) => {
+    box.checked = items.sandbox;
+  });
+  box.addEventListener("change", () => chrome.storage.local.set({ sandbox: box.checked }));
+})();
+
 // ---- Flash version ----
 
 (function () {

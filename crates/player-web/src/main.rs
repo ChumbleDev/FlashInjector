@@ -658,6 +658,15 @@ fn handle_command(
                 }
             }
 
+            // Sandboxed unless the user turned it off. The extension's
+            // background script sets this, never the page.
+            let sandboxed = cmd["settings"]["sandbox"].as_bool().unwrap_or(true);
+            ppapi_host::sandbox::set_mode(if sandboxed {
+                ppapi_host::sandbox::Mode::Strict
+            } else {
+                ppapi_host::sandbox::Mode::Off
+            });
+
             // NPAPI plugins have their own loop, which lasts until the tab
             // closes.
             #[cfg(windows)]

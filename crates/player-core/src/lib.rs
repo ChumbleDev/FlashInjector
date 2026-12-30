@@ -329,12 +329,18 @@ impl FlashPlayer {
                 .map_err(|e| format!("Failed to load plugin: {}", e))?
         };
 
-        // Activate the seccomp sandbox now that the plugin is loaded and
+        // Creating the data directory (and copying old saves into it) has to
+        // happen while the process may still write there.
+        ppapi_host::prepare_data_dir();
+
+        // Activate the sandbox now that the plugin is loaded and
         // initialized.  This blocks execve, mmap(PROT_EXEC), memfd_create on
         // the calling thread.  The rfd file-chooser worker thread was spawned
         // earlier (before this call) and is therefore NOT sandboxed.
         if let Err(e) = ppapi_host::sandbox::activate() {
-            tracing::warn!("Failed to activate seccomp sandbox: {}", e);
+            let msg = format!("Could not start the sandbox: {e}");
+            *self.state.lock() = PlayerState::Error { message: msg.clone() };
+            return Err(msg);
         }
 
         // Initialize the module.

@@ -21,6 +21,11 @@ pub mod message_loop;
 pub mod plugin_loader;
 pub mod resource;
 pub mod sandbox;
+
+/// Create the Flash data directory while the process may still write to it.
+pub fn prepare_data_dir() {
+    interfaces::flash_file::data_dir();
+}
 pub mod threading;
 pub mod var;
 pub mod window_object;

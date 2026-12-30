@@ -151,13 +151,8 @@ pub fn is_file_path_allowed(path: &str) -> bool {
 
     // Always allow paths under the Flash data directory
     let data_dir = crate::interfaces::flash_file::data_dir();
-    let data_dir_normalized = normalize_path(&data_dir.to_string_lossy());
-    let data_dir_prefix = if data_dir_normalized.ends_with('/') {
-        data_dir_normalized.clone()
-    } else {
-        format!("{}/", data_dir_normalized)
-    };
-    if normalized.starts_with(&data_dir_prefix) || normalized == data_dir_normalized {
+    let data_dir = normalize_path(&data_dir.to_string_lossy());
+    if is_within(&normalized, &data_dir) {
         return true;
     }
 
@@ -167,43 +162,58 @@ pub fn is_file_path_allowed(path: &str) -> bool {
     }
 
     // Check folder prefix match
-    for folder in &settings.whitelisted_folders {
-        let folder_normalized = normalize_path(folder);
-        let prefix = if folder_normalized.ends_with('/') {
-            folder_normalized.clone()
-        } else {
-            format!("{}/", folder_normalized)
-        };
-        if normalized.starts_with(&prefix) || normalized == folder_normalized {
-            return true;
-        }
-    }
-
-    false
+    settings
+        .whitelisted_folders
+        .iter()
+        .any(|folder| is_within(&normalized, &normalize_path(folder)))
 }
 
-/// Normalize a path for comparison: resolve `.` and `..`, normalize
-/// separators.
+/// True if `path` is `folder` or lies under it. Compares whole components, so
+/// it works with either separator and `saves-old` is not inside `saves`.
+fn is_within(path: &str, folder: &str) -> bool {
+    !folder.is_empty() && std::path::Path::new(path).starts_with(folder)
+}
+
+/// Normalize a path for comparison: resolve `.`, `..` and links, and
+/// normalize separators. A file not created yet is resolved through the
+/// nearest folder that does exist.
 fn normalize_path(path: &str) -> String {
-    use std::path::Path;
-    let p = Path::new(path);
-    // Try to canonicalize (resolve symlinks etc.), fall back to lexical
-    // normalization if the path doesn't exist yet.
-    match p.canonicalize() {
-        Ok(canonical) => canonical.to_string_lossy().to_string(),
-        Err(_) => {
-            // Lexical normalization: just clean up the path
-            let mut components = Vec::new();
-            for comp in p.components() {
-                match comp {
-                    std::path::Component::ParentDir => { components.pop(); }
-                    std::path::Component::CurDir => {}
-                    _ => components.push(comp),
+    use std::path::{Component, Path, PathBuf};
+    let mut clean = PathBuf::new();
+    for component in Path::new(path).components() {
+        match component {
+            Component::ParentDir => {
+                clean.pop();
+            }
+            Component::CurDir => {}
+            other => clean.push(other),
+        }
+    }
+    for existing in clean.ancestors() {
+        if let Ok(mut resolved) = existing.canonicalize() {
+            if let Ok(rest) = clean.strip_prefix(existing) {
+                if !rest.as_os_str().is_empty() {
+                    resolved.push(rest);
                 }
             }
-            let result: std::path::PathBuf = components.iter().collect();
-            result.to_string_lossy().to_string()
+            return resolved.to_string_lossy().into_owned();
         }
+    }
+    clean.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod whitelist_tests {
+    use super::*;
+
+    #[test]
+    fn new_files_inside_a_folder_are_within_it() {
+        let folder = normalize_path(&std::env::temp_dir().to_string_lossy());
+        let new_file = std::env::temp_dir().join("not-made-yet").join("save.sol");
+        assert!(is_within(&normalize_path(&new_file.to_string_lossy()), &folder));
+        assert!(!is_within(&normalize_path(&format!("{folder}-other")), &folder));
+        let escape = std::env::temp_dir().join("..").join("outside.sol");
+        assert!(!is_within(&normalize_path(&escape.to_string_lossy()), &folder));
     }
 }
 

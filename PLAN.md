@@ -140,6 +140,22 @@ The extension replaces Flash on every site. Per-site opt-in is not built yet.
   to it, so the browser needs no second registration. `scripts/build-host.ps1` builds both.
 - TLS uses `ring` instead of `aws-lc`, which needs NASM to build for 32-bit Windows.
 
+## Sandbox status (Windows)
+
+"Sandboxed mode" (Settings > Sandboxing, on by default) applies to every plugin. The code is
+`crates/ppapi-host/src/sandbox.rs`; `cargo run --release -p ppapi-host --example sandbox_probe`
+shows what it allows.
+
+- Blocks: starting programs, writing to the user's files and registry (except `LocalLow`),
+  opening or driving normal processes, loading DLLs that web content could have written.
+- Does not block: reading the user's files, using the network. An AppContainer would be the next
+  step; it needs the host relaunched and file permissions granted for it.
+- Saved data moves to `LocalLow\FlashInjector`; existing Flash saves are copied once.
+- The HTTP, socket and file lists are filters inside the PPAPI interfaces. NPAPI plugins call
+  Windows directly, so only files fetched for them by the host are filtered.
+- Expected to fail when sandboxed, not tested: saving a download, pasting into NPAPI content.
+  Camera, microphone, fullscreen and Silverlight storage are untested.
+
 ## NPAPI status
 
 - Settings > Manage Plugins lists NPAPI Flash as experimental. Picking it routes playback through
