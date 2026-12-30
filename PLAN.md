@@ -1,10 +1,11 @@
 # FlashInjector plan
 
-Status: draft, written 2026-12-29. No code yet.
+Status: 2026-12-29. Forked from clean-flash-browser-extension; Flash playback not yet tried.
 
 ## Goal
 
-Run real Adobe Flash content in modern browsers without forking them. Chromium first,
+Run real Adobe Flash content, and later other retired plugins, in modern browsers without
+forking them. Chromium first,
 Firefox once Chromium is usable. Two modes (Unsandboxed, Sandboxed) and a choice of
 Flash version when more than one is found.
 
@@ -49,11 +50,9 @@ Native messaging limits each host-to-browser message to 1 MB, and an uncompresse
 localhost WebSocket protected by a per-session token and an origin check. Measure both
 in milestone 1.
 
-## Language: Rust (recommended)
+## Language: Rust
 
-The host never links against browser code, so C++ loses its main advantage. The host parses
-input from web pages and SWF files, where Rust's memory safety helps. PPAPI is a C API,
-which Rust binds to directly. Cargo is already installed on the development machine.
+The upstream code is Rust, and the host never links against browser code.
 
 ## Modes
 
@@ -87,34 +86,50 @@ The three 64-bit files fail signature verification with `HashMismatch`, so they 
 modified after Adobe signed them, as a patched build would be. Where they came from is
 not known.
 
-## Prior work
+## The fork
 
-[darktohka/clean-flash-browser-extension](https://github.com/darktohka/clean-flash-browser-extension)
-already uses this design, in Rust, for Chrome and Firefox on Windows and Linux.
+Upstream [darktohka/clean-flash-browser-extension](https://github.com/darktohka/clean-flash-browser-extension)
+at `34c3a93` is merged in with its history. The `upstream` git remote points to it
+(run `git remote add upstream <url>` in a new clone). On the development machine
+`player-web` and `player-win32` build with Rust 1.92, the Rust tests pass (only one exists)
+and the extension scripts pass a syntax check.
 
-- It has a reusable PPAPI host crate (`ppapi-host`) and an `ExternalInterface` bridge.
-- Its Windows sandbox only blocks child processes.
-- Its `Cargo.toml` declares MIT, but the repository has no `LICENSE` file.
-- Last commit seen: 2026-03-31. We have not built or run it.
+Known issues inherited from upstream:
 
-[Multiply18/flash-multiplyer](https://github.com/Multiply18/flash-multiplyer) is a fork of
-it for Windows with Flash 34.
+- The Windows sandbox only blocks child processes, despite what its comments say.
+- `rustls-platform-verifier` is replaced by darktohka's fork. On Windows it ignores the
+  system certificate store (bundled Mozilla roots only) and does no OS revocation check.
+- There is no `LICENSE` file, only `license = "MIT"` in `Cargo.toml`.
+- The extension name, ID and native host name (`org.cleanflash.flash_player`) are still
+  upstream's, so it would collide with an installed Clean Flash extension.
+- Upstream's build workflow was left out because it downloads and packages Flash binaries.
 
-### Open decision
+## Other plugins
 
-1. **Build on `ppapi-host` (recommended).** Skips the largest and riskiest part. Our work
-   goes into the two modes, version selection, setup and reliability. Keep the author's
-   copyright and MIT notice, and ask them to add a `LICENSE` file.
-2. **Write our own host**, using theirs as a reference. Full control, much more work.
+The existing host speaks PPAPI. Silverlight, Java applets and Shockwave were not PPAPI
+plugins: they used NPAPI (or ActiveX). Supporting them needs a second host that implements
+NPAPI, sharing the extension, transport, settings and sandbox.
+
+```
+extension ── common protocol ──┬─ PPAPI host (exists) ── Flash
+                               └─ NPAPI host (to write) ── Flash, Shockwave, Silverlight, Java
+```
+
+- The sandbox belongs to the host process, so build it once for both hosts.
+- NPAPI plugins draw into windows or device contexts, so capturing frames differs.
+- Flash ships as NPAPI too, which makes it the first test for the new host.
+- Shockwave is 32-bit. Java needs an old runtime that still has the applet plugin.
+- All of these are retired and unpatched, so the Sandboxed mode matters even more.
 
 ## Milestones
 
 | # | Result | Done when |
 | --- | --- | --- |
-| 0 | Feasibility | A host outside the browser loads the installed DLL and shows a test SWF |
+| 0 | Feasibility | The forked player loads the installed DLL and shows a test SWF |
 | 1 | Chromium playback | A SWF on a web page draws in a canvas and takes mouse and keyboard input |
 | 2 | Real games work | Audio, loading extra files, saved data, `ExternalInterface`, fullscreen |
 | 3 | Version selection | Two installed versions can be switched from the extension |
 | 4 | Sandboxed mode | Test SWFs cannot reach files or hosts outside the rules |
-| 5 | Usable release | One-step installer and uninstaller |
+| 5 | Usable release | One-step installer and uninstaller, under FlashInjector's own names |
 | 6 | Firefox | Milestones 1 to 5 pass in Firefox |
+| 7 | NPAPI host | Flash plays through NPAPI, then one other plugin |

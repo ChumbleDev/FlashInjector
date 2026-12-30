@@ -1,4 +1,16 @@
-# Clean Flash Player
+# FlashInjector
+
+FlashInjector is a fork of
+[darktohka/clean-flash-browser-extension](https://github.com/darktohka/clean-flash-browser-extension)
+(forked at `34c3a93`, MIT as declared in [Cargo.toml](Cargo.toml)). The host, extension and
+players are darktohka's work. The goal here is a more flexible plugin host; see
+[PLAN.md](PLAN.md). Flash is not included, and you supply your own plugin.
+
+The rest of this file is the upstream README, so it still uses the upstream name. Its
+Windows sandboxing section overstates what the code does: on Windows the host only blocks
+child processes.
+
+---
 
 Clean Flash Player is a browser extension that brings Adobe Flash Player back to Google Chrome and Mozilla Firefox using a sandboxed, out-of-process architecture built entirely in Rust.
 
