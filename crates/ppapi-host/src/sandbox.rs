@@ -17,7 +17,7 @@
 //! - Child process creation at kernel level via `ProcessChildProcessPolicy`
 //!   (defense-in-depth, requires Windows 10 1709+)
 //!
-//! [`Mode::Strict`] adds, for processes that run untrusted content:
+//! [`Policy`] can add, for processes that run untrusted content:
 //! - Low integrity, so nothing owned by the user can be written and no normal
 //!   process can be opened or sent input
 //! - No DLLs from the network or from files a low-integrity process wrote
@@ -26,7 +26,7 @@
 //! It does **not** stop code from reading the user's files or using the
 //! network. That needs an AppContainer.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(target_os = "linux")]
 mod inner {
@@ -110,7 +110,7 @@ mod inner {
     /// Activate the seccomp-BPF sandbox.
     ///
     /// Returns `Ok(())` on success or an `io::Error` if seccomp installation fails.
-    pub fn activate(_strict: bool) -> io::Result<()> {
+    pub fn activate(_policy: super::Policy) -> io::Result<()> {
         // We must be on x86-64. Other arches would need different syscall numbers.
         #[cfg(not(target_arch = "x86_64"))]
         compile_error!("seccomp sandbox currently only supports x86-64");
@@ -202,6 +202,7 @@ mod inner {
 
 #[cfg(target_os = "windows")]
 mod inner {
+    use super::Policy;
     use std::io;
     use std::mem;
     use std::ptr;
@@ -325,6 +326,11 @@ mod inner {
     pub fn low_dir() -> Option<std::path::PathBuf> {
         static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
         DIR.get_or_init(|| {
+            // Set by the launcher of a contained player, whose own view of
+            // the profile may differ.
+            if let Some(dir) = std::env::var_os("FLASHINJECTOR_SANDBOX_HOME") {
+                return Some(dir.into());
+            }
             let profile = std::env::var_os("USERPROFILE")?;
             Some(std::path::Path::new(&profile).join("AppData").join("LocalLow").join("FlashInjector"))
         })
@@ -344,20 +350,25 @@ mod inner {
 
     /// Limits that are worth having but that Windows refuses in some nested
     /// jobs, so failing to set them is not fatal.
-    fn limit_user_interface() {
+    fn limit_user_interface(policy: Policy) {
         unsafe {
             let job: HANDLE = CreateJobObjectW(ptr::null::<SECURITY_ATTRIBUTES>(), ptr::null());
             if job.is_null() {
                 return;
             }
-            let limits = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+            let mut limits = JOBOBJECT_BASIC_UI_RESTRICTIONS {
                 UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP
                     | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
                     | JOB_OBJECT_UILIMIT_EXITWINDOWS
                     | JOB_OBJECT_UILIMIT_HANDLES
-                    | JOB_OBJECT_UILIMIT_READCLIPBOARD
                     | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
             };
+            if !policy.changes {
+                limits.UIRestrictionsClass = 0;
+            }
+            if policy.clipboard {
+                limits.UIRestrictionsClass |= JOB_OBJECT_UILIMIT_READCLIPBOARD;
+            }
             let set = SetInformationJobObject(
                 job,
                 JobObjectBasicUIRestrictions,
@@ -373,7 +384,7 @@ mod inner {
         }
     }
 
-    fn set_policy(policy: PROCESS_MITIGATION_POLICY, flags: u32) -> io::Result<()> {
+    fn mitigate(policy: PROCESS_MITIGATION_POLICY, flags: u32) -> io::Result<()> {
         let ok = unsafe {
             SetProcessMitigationPolicy(policy, &flags as *const u32 as *const _, mem::size_of::<u32>())
         };
@@ -417,23 +428,26 @@ mod inner {
     /// 1. Creates a Job Object limiting active processes to 1 - blocks
     ///    `CreateProcess` and similar.
     /// 2. Sets `ProcessChildProcessPolicy` as defense-in-depth.
-    /// 3. If `strict`, adds the restrictions listed at the top of this file.
-    pub fn activate(strict: bool) -> io::Result<()> {
-        if strict {
+    /// 3. If asked, adds the restrictions listed at the top of this file.
+    pub fn activate(policy: Policy) -> io::Result<()> {
+        if policy.changes {
             move_temp()?;
         }
-        apply_job_object_sandbox()?;
-        apply_mitigation_policies()?;
-
-        if strict {
-            limit_user_interface();
+        if policy.programs {
+            apply_job_object_sandbox()?;
+            apply_mitigation_policies()?;
+        }
+        if policy.changes || policy.clipboard {
+            limit_user_interface(policy);
+        }
+        if policy.changes {
             // Flags: no remote images, no low-integrity images.
-            set_policy(ProcessImageLoadPolicy, 0x1 | 0x2)?;
-            set_policy(ProcessExtensionPointDisablePolicy, 0x1)?;
+            mitigate(ProcessImageLoadPolicy, 0x1 | 0x2)?;
+            mitigate(ProcessExtensionPointDisablePolicy, 0x1)?;
             lower_integrity()?;
         }
 
-        tracing::info!("Windows sandbox activated (strict: {strict})");
+        tracing::info!("Windows sandbox activated ({policy:?})");
         Ok(())
     }
 }
@@ -443,35 +457,45 @@ mod inner {
     use std::io;
 
     /// No-op on unsupported platforms.
-    pub fn activate(_strict: bool) -> io::Result<()> {
+    pub fn activate(_policy: super::Policy) -> io::Result<()> {
         tracing::warn!("sandbox is not supported on this platform; skipping");
         Ok(())
     }
 }
 
-/// How far [`activate`] restricts the process.
+/// What [`activate`] takes away from the process.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode {
-    /// No restrictions, like the original plugins.
-    Off,
-    /// No child processes (and on Linux, the seccomp filter).
-    Basic,
-    /// For running web content. Only differs from `Basic` on Windows.
-    Strict,
+pub struct Policy {
+    /// Starting other programs (and on Linux, the seccomp filter).
+    pub programs: bool,
+    /// Changing the user's files and registry, and controlling other
+    /// programs. Windows only.
+    pub changes: bool,
+    /// Reading the clipboard. Windows only.
+    pub clipboard: bool,
 }
 
-static MODE: AtomicU8 = AtomicU8::new(Mode::Basic as u8);
+impl Policy {
+    /// No restrictions, like the original plugins.
+    pub const OFF: Self = Self { programs: false, changes: false, clipboard: false };
+}
+
+static PROGRAMS: AtomicBool = AtomicBool::new(true);
+static CHANGES: AtomicBool = AtomicBool::new(false);
+static CLIPBOARD: AtomicBool = AtomicBool::new(false);
 
 /// Choose what [`activate`] does. Call before loading a plugin.
-pub fn set_mode(mode: Mode) {
-    MODE.store(mode as u8, Ordering::SeqCst);
+pub fn set_policy(policy: Policy) {
+    PROGRAMS.store(policy.programs, Ordering::SeqCst);
+    CHANGES.store(policy.changes, Ordering::SeqCst);
+    CLIPBOARD.store(policy.clipboard, Ordering::SeqCst);
 }
 
-fn mode() -> Mode {
-    match MODE.load(Ordering::SeqCst) {
-        m if m == Mode::Off as u8 => Mode::Off,
-        m if m == Mode::Strict as u8 => Mode::Strict,
-        _ => Mode::Basic,
+fn policy() -> Policy {
+    Policy {
+        programs: PROGRAMS.load(Ordering::SeqCst),
+        changes: CHANGES.load(Ordering::SeqCst),
+        clipboard: CLIPBOARD.load(Ordering::SeqCst),
     }
 }
 
@@ -479,7 +503,7 @@ fn mode() -> Mode {
 /// if the usual one will do.
 pub fn data_home() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
-    if mode() == Mode::Strict {
+    if policy().changes {
         return inner::low_dir();
     }
     None
@@ -525,11 +549,32 @@ pub(crate) fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io
     Ok(())
 }
 
-/// Activate the process sandbox, as chosen with [`set_mode`]. It cannot be
+/// Copy existing Flash saves to where a sandboxed player keeps them. Only
+/// needed when the player itself will not be able to read the originals.
+#[cfg(target_os = "windows")]
+pub fn copy_saves() {
+    let Some(low) = inner::low_dir() else { return };
+    let Some(usual) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) else { return };
+    let npapi = std::path::Path::new("Macromedia").join("Flash Player");
+    let pepper = std::path::Path::new("flash-player").join("PepperFlash");
+    for (from, to) in [
+        (usual.join(&pepper), low.join("PepperFlash")),
+        (usual.join(&npapi), low.join("Profile").join("AppData").join("Roaming").join(&npapi)),
+    ] {
+        if from.is_dir() && !to.exists() {
+            if let Err(e) = copy_tree(&from, &to) {
+                tracing::warn!("could not copy saved Flash data: {e}");
+            }
+        }
+    }
+}
+
+/// Activate the process sandbox, as chosen with [`set_policy`]. It cannot be
 /// undone, and the caller should not run content if it fails.
 pub fn activate() -> std::io::Result<()> {
-    match mode() {
-        Mode::Off => Ok(()),
-        mode => inner::activate(mode == Mode::Strict),
+    let policy = policy();
+    if policy == Policy::OFF {
+        return Ok(());
     }
+    inner::activate(policy)
 }

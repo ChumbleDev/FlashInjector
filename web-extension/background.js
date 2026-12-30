@@ -111,11 +111,20 @@ const PROTECTED_SETTINGS = {
   whitelistedFolders: [],
 };
 
+// The process sandbox, kept on this computer only.
+const SANDBOX_DEFAULTS = {
+  sandbox: true,
+  blockPrograms: true,
+  blockFileChanges: true,
+  blockClipboard: true,
+  blockFileReading: false,
+};
+
 async function trustedSettings(fromPage) {
   const store = chrome.storage.sync || chrome.storage.local;
   const stored = await store.get(PROTECTED_SETTINGS);
-  const { sandbox } = await chrome.storage.local.get({ sandbox: true });
-  return { ...(fromPage || {}), ...stored, sandbox };
+  const sandbox = await chrome.storage.local.get(SANDBOX_DEFAULTS);
+  return { ...(fromPage || {}), ...stored, ...sandbox };
 }
 
 /**

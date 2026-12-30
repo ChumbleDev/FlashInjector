@@ -636,11 +636,35 @@ bindTooltips();
 // ---- Process sandbox ----
 
 (function () {
-  const box = document.getElementById("sandboxProcess");
-  chrome.storage.local.get({ sandbox: true }, (items) => {
-    box.checked = items.sandbox;
+  const boxes = {
+    sandbox: ["sandboxProcess", true],
+    blockPrograms: ["blockPrograms", true],
+    blockFileChanges: ["blockFileChanges", true],
+    blockClipboard: ["blockClipboard", true],
+    blockFileReading: ["blockFileReading", false],
+  };
+  const box = (key) => document.getElementById(boxes[key][0]);
+
+  // The options below the main switch mean nothing while it is off, and
+  // blocking reads always blocks changes too.
+  function update() {
+    for (const key of Object.keys(boxes)) {
+      if (key !== "sandbox") box(key).disabled = !box("sandbox").checked;
+    }
+    if (box("blockFileReading").checked) box("blockFileChanges").disabled = true;
+  }
+
+  const defaults = Object.fromEntries(Object.entries(boxes).map(([key, [, on]]) => [key, on]));
+  chrome.storage.local.get(defaults, (items) => {
+    for (const key of Object.keys(boxes)) {
+      box(key).checked = items[key];
+      box(key).addEventListener("change", () => {
+        chrome.storage.local.set({ [key]: box(key).checked });
+        update();
+      });
+    }
+    update();
   });
-  box.addEventListener("change", () => chrome.storage.local.set({ sandbox: box.checked }));
 })();
 
 // ---- Flash version ----

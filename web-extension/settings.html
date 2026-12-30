@@ -162,9 +162,37 @@
       <section class="settings-group">
         <h2>Process Sandbox</h2>
         <div class="setting-row">
-          <label class="setting-check" data-tooltip="Applies to every plugin. The plugin cannot start programs, change your files or registry, or control other programs. It can still read your files and use the network. Turn off only for content you trust that needs more.">
+          <label class="setting-check" data-tooltip="Applies to every plugin. Turn off only for content you trust that needs more.">
             <input type="checkbox" id="sandboxProcess" checked>
             <span>Sandboxed mode</span>
+            <span class="help-icon">?</span>
+          </label>
+        </div>
+        <div class="setting-row" style="margin-left: 24px">
+          <label class="setting-check" data-tooltip="The plugin cannot run other programs.">
+            <input type="checkbox" id="blockPrograms" checked>
+            <span>Block starting programs</span>
+            <span class="help-icon">?</span>
+          </label>
+        </div>
+        <div class="setting-row" style="margin-left: 24px">
+          <label class="setting-check" data-tooltip="The plugin cannot change your files or registry, or control other programs. Saved games are kept in a separate folder.">
+            <input type="checkbox" id="blockFileChanges" checked>
+            <span>Block changing files</span>
+            <span class="help-icon">?</span>
+          </label>
+        </div>
+        <div class="setting-row" style="margin-left: 24px">
+          <label class="setting-check" data-tooltip="The plugin cannot see what you have copied, so pasting into it may not work.">
+            <input type="checkbox" id="blockClipboard" checked>
+            <span>Block reading the clipboard</span>
+            <span class="help-icon">?</span>
+          </label>
+        </div>
+        <div class="setting-row" style="margin-left: 24px">
+          <label class="setting-check" data-tooltip="Runs the plugin in a Windows AppContainer, where it cannot open your files. Also blocks changing files. Some things stop working: Silverlight apps, saving in NPAPI Flash, and games that load more files from your disk.">
+            <input type="checkbox" id="blockFileReading">
+            <span>Block reading files (experimental)</span>
             <span class="help-icon">?</span>
           </label>
         </div>

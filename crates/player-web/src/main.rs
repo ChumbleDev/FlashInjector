@@ -40,6 +40,8 @@ mod npapi;
 mod protocol;
 mod qoi_encode;
 #[cfg(windows)]
+mod contain;
+#[cfg(windows)]
 mod relay;
 mod script_bridge;
 
@@ -132,7 +134,7 @@ fn main() {
     // host has to serve it.
     #[cfg(windows)]
     if let Ok(Some(first)) = protocol::read_message() {
-        match relay::run(&first) {
+        match contain::run(&first).or_else(|| relay::run(&first)) {
             Some(Ok(())) => return,
             Some(Err(error)) => {
                 let _ = protocol::send_host_message(&protocol::HostMessage::Error(&error));
@@ -559,6 +561,20 @@ fn parse_open_embed_args(cmd: &serde_json::Value) -> Vec<EmbedArg> {
         .collect()
 }
 
+/// The process restrictions chosen in the extension's settings. Anything not
+/// said is restricted.
+fn policy_for(settings: &serde_json::Value) -> ppapi_host::sandbox::Policy {
+    let on = |key: &str| settings[key].as_bool().unwrap_or(true);
+    if !on("sandbox") {
+        return ppapi_host::sandbox::Policy::OFF;
+    }
+    ppapi_host::sandbox::Policy {
+        programs: on("blockPrograms"),
+        changes: on("blockFileChanges"),
+        clipboard: on("blockClipboard"),
+    }
+}
+
 /// Extract browser-sourced view metadata from a JSON command.
 ///
 /// Used by `resize` and `viewUpdate` commands. Missing fields fall back
@@ -660,12 +676,7 @@ fn handle_command(
 
             // Sandboxed unless the user turned it off. The extension's
             // background script sets this, never the page.
-            let sandboxed = cmd["settings"]["sandbox"].as_bool().unwrap_or(true);
-            ppapi_host::sandbox::set_mode(if sandboxed {
-                ppapi_host::sandbox::Mode::Strict
-            } else {
-                ppapi_host::sandbox::Mode::Off
-            });
+            ppapi_host::sandbox::set_policy(policy_for(&cmd["settings"]));
 
             // NPAPI plugins have their own loop, which lasts until the tab
             // closes.

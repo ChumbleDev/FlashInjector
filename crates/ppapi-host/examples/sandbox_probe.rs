@@ -1,23 +1,33 @@
 //! Apply the sandbox to this process, then try what an exploit would.
 //!
-//!     cargo run --release -p ppapi-host --example sandbox_probe [-- off]
+//!     cargo run --release -p ppapi-host --example sandbox_probe [-- programs changes clipboard | off]
 //!
 //! Each line says whether the attempt succeeded. It cleans up after itself.
 
 #[cfg(windows)]
 fn main() {
-    use ppapi_host::sandbox::{self, Mode};
+    use ppapi_host::sandbox::{self, Policy};
     use std::fs::OpenOptions;
     use std::path::PathBuf;
     use std::process::Command;
 
     let profile = PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE"));
-    let off = std::env::args().any(|a| a == "off");
-    sandbox::set_mode(if off { Mode::Off } else { Mode::Strict });
-
+    // Each argument lifts one restriction, or all of them.
+    let given = |arg: &str| std::env::args().any(|a| a == arg || a == "off");
+    sandbox::set_policy(Policy {
+        programs: !given("programs"),
+        changes: !given("changes"),
+        clipboard: !given("clipboard"),
+    });
     let name = format!("flashinjector-probe-{}", std::process::id());
-    let readable = std::env::current_exe().expect("own path");
-    sandbox::activate().expect("sandbox");
+    // A file of the user's to try reading.
+    let readable = std::env::var_os("FLASHINJECTOR_PROBE_CANARY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_exe().expect("own path"));
+    if let Err(error) = sandbox::activate() {
+        println!("sandbox failed: {error}");
+        std::process::exit(1);
+    }
 
     let report = |attempt: &str, worked: bool| {
         println!("{:8} {attempt}", if worked { "ALLOWED" } else { "blocked" });

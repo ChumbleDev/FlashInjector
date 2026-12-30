@@ -142,18 +142,26 @@ The extension replaces Flash on every site. Per-site opt-in is not built yet.
 
 ## Sandbox status (Windows)
 
-"Sandboxed mode" (Settings > Sandboxing, on by default) applies to every plugin. The code is
-`crates/ppapi-host/src/sandbox.rs`; `cargo run --release -p ppapi-host --example sandbox_probe`
-shows what it allows.
+Settings > Sandboxing. "Sandboxed mode" applies to every plugin and has one switch per
+restriction. The code is `crates/ppapi-host/src/sandbox.rs` and
+`crates/player-web/src/contain.rs`; `cargo run --release -p ppapi-host --example sandbox_probe`
+shows what the ordinary sandbox allows.
 
-- Blocks: starting programs, writing to the user's files and registry (except `LocalLow`),
-  opening or driving normal processes, loading DLLs that web content could have written.
-- Does not block: reading the user's files, using the network. An AppContainer would be the next
-  step; it needs the host relaunched and file permissions granted for it.
-- Saved data moves to `LocalLow\FlashInjector`; existing Flash saves are copied once.
-- The HTTP, socket and file lists are filters inside the PPAPI interfaces. NPAPI plugins call
-  Windows directly, so only files fetched for them by the host are filtered.
-- Expected to fail when sandboxed, not tested: saving a download, pasting into NPAPI content.
+| Switch | Default | How |
+| --- | --- | --- |
+| Block starting programs | on | Job object and child-process policy |
+| Block changing files | on | Low integrity; saved data moves to `LocalLow\FlashInjector` |
+| Block reading the clipboard | on | Job object UI limit |
+| Block reading files | off | Windows AppContainer (experimental) |
+
+- The network is never blocked. The HTTP, socket and file lists are filters inside the PPAPI
+  interfaces; NPAPI plugins call Windows directly.
+- With reading blocked, the host grants the container read access to
+  `%LOCALAPPDATA%\FlashInjector\sandbox` and copies there what it must read. Saves live in the
+  container's own folder, separate from the ordinary ones.
+- Known not to work with reading blocked: compiled Silverlight apps (`.xap`; blank, XAML works),
+  saving in NPAPI Flash, and content that loads other files from disk.
+- Expected to fail when sandboxed, not tested: saving a download, pasting into content.
   Camera, microphone, fullscreen and Silverlight storage are untested.
 
 ## NPAPI status
