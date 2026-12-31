@@ -32,7 +32,11 @@ use windows_sys::Win32::Security::{
     WinCapabilityPrivateNetworkClientServerSid, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
     SID_AND_ATTRIBUTES,
 };
-use windows_sys::Win32::Storage::FileSystem::CreateFileW;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, GetFileAttributesW, GetVolumeInformationByHandleW, GetVolumeInformationW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_FLAG_BACKUP_SEMANTICS, INVALID_FILE_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_READWRITE};
@@ -142,23 +146,123 @@ pub fn hide_developer_resources(plugin: &Path) -> io::Result<()> {
         return Ok(()); // the ordinary version
     }
     let runtime = wide(runtime.as_os_str());
-    let create = wide("kernel32.dll".as_ref());
-    let base_library = wide("kernelbase.dll".as_ref());
     unsafe {
         // Loaded ahead of the plugin, which then finds it already patched.
         let module = LoadLibraryExW(runtime.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
         if module.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let targets = [create, base_library].map(|library| {
-            GetProcAddress(GetModuleHandleW(library.as_ptr()), c"CreateFileW".as_ptr().cast())
-                .map_or(0, |f| f as usize)
-        });
+        let targets = imports_of(c"CreateFileW");
         if replace_imports(module.cast(), &targets, open_without_developer_resources as OpenFile as usize)? == 0 {
             return Err(io::Error::other("Silverlight's runtime could not be adjusted"));
         }
     }
     Ok(())
+}
+
+/// `GetVolumeInformationW` as NPAPI Flash sees it in a container, which may
+/// not open the root of the drive: ask through a folder of its own instead.
+unsafe extern "system" fn volume_information(
+    root: *const u16,
+    name: *mut u16,
+    name_length: u32,
+    serial: *mut u32,
+    component_length: *mut u32,
+    flags: *mut u32,
+    system: *mut u16,
+    system_length: u32,
+) -> i32 {
+    unsafe {
+        let answered = GetVolumeInformationW(
+            root, name, name_length, serial, component_length, flags, system, system_length,
+        );
+        if answered != FALSE || GetLastError() != ERROR_ACCESS_DENIED || root.is_null() {
+            return answered;
+        }
+        // Only for the drive that the folder is on.
+        let folder = std::env::var_os("APPDATA").map(|f| wide(&f)).filter(|f| {
+            (0..2).all(|i| f.len() > i && (*root.add(i) as u8).eq_ignore_ascii_case(&(f[i] as u8)))
+        });
+        let Some(folder) = folder else {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        };
+        let handle = CreateFileW(
+            folder.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return FALSE;
+        }
+        let answered = GetVolumeInformationByHandleW(
+            handle, name, name_length, serial, component_length, flags, system, system_length,
+        );
+        CloseHandle(handle);
+        answered
+    }
+}
+
+/// Whether `folder` is one of those on the way down to the `APPDATA` folder.
+fn leads_to_app_data(folder: &str) -> bool {
+    let folder = format!("{}\\", folder.trim_end_matches('\\')).to_ascii_lowercase();
+    std::env::var("APPDATA")
+        .is_ok_and(|own| format!("{own}\\").to_ascii_lowercase().starts_with(&folder))
+}
+
+/// `GetFileAttributesW` as NPAPI Flash sees it in a container. Before saving it
+/// checks each folder above its own, some of which are closed to a container.
+/// They must exist, so say so.
+unsafe extern "system" fn file_attributes(path: *const u16) -> u32 {
+    unsafe {
+        let answer = GetFileAttributesW(path);
+        if answer != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_ACCESS_DENIED || path.is_null() {
+            return answer;
+        }
+        let length = (0..).take_while(|&i| *path.add(i) != 0).count();
+        if leads_to_app_data(&String::from_utf16_lossy(std::slice::from_raw_parts(path, length))) {
+            return FILE_ATTRIBUTE_DIRECTORY;
+        }
+        SetLastError(ERROR_ACCESS_DENIED);
+        answer
+    }
+}
+
+/// NPAPI Flash looks up the drive and the folders it saves in before saving
+/// anything, and gives up when a container is refused. Call before the plugin
+/// is loaded.
+pub fn allow_saving(plugin: &Path) -> io::Result<()> {
+    let plugin = wide(plugin.as_os_str());
+    unsafe {
+        // Loaded ahead of its use, which then finds it already patched.
+        let module = LoadLibraryExW(plugin.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
+        if module.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let targets = imports_of(c"GetVolumeInformationW");
+        if replace_imports(module.cast(), &targets, volume_information as *const () as usize)? == 0 {
+            return Err(io::Error::other("Flash could not be adjusted to save"));
+        }
+        let targets = imports_of(c"GetFileAttributesW");
+        if replace_imports(module.cast(), &targets, file_attributes as *const () as usize)? == 0 {
+            return Err(io::Error::other("Flash could not be adjusted to save"));
+        }
+    }
+    Ok(())
+}
+
+/// The addresses an import of the system function `name` may lead to.
+unsafe fn imports_of(name: &std::ffi::CStr) -> [usize; 2] {
+    ["kernel32.dll", "kernelbase.dll"].map(|library| {
+        let library = wide(library.as_ref());
+        unsafe {
+            GetProcAddress(GetModuleHandleW(library.as_ptr()), name.as_ptr().cast()).map_or(0, |f| f as usize)
+        }
+    })
 }
 
 /// Point every import of the loaded `module` that leads to one of `targets`

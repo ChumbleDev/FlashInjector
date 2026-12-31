@@ -165,8 +165,10 @@ shows what the ordinary sandbox allows.
   `*.debug.resources.dll` files from .NET, which is refused when loading them and then halts the
   app; error messages fall back to the ones built into .NET. The ordinary version of Silverlight
   has no such files and has not been tried.
-- Known not to work with reading blocked: saving in NPAPI Flash, and content that loads other
-  files from disk.
+- NPAPI Flash asks about the drive and the folders above its own before saving, which a
+  container may not open. The player answers those two questions for it, and only for the
+  drive and folders that lead to its own saved data. `test/save.html` checks saving.
+- Known not to work with reading blocked: content that loads other files from disk.
 - Expected to fail when sandboxed, not tested: saving a download, pasting into content.
   Camera, microphone, fullscreen and Silverlight storage are untested.
 

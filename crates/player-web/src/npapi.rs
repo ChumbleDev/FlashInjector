@@ -76,6 +76,12 @@ pub fn run(plugin: &Path, open: &Value) -> Result<(), String> {
             .map_err(|e| format!("Could not prepare Silverlight for the container: {e}"))?;
     }
 
+    #[cfg(windows)]
+    if !silverlight && crate::contain::contained() {
+        crate::contain::allow_saving(plugin)
+            .map_err(|e| format!("Could not prepare Flash for the container: {e}"))?;
+    }
+
     let plugin = Plugin::load(plugin)?;
     let mut instance = Instance::new(&plugin, mime, &params, width, height)?;
     let base = open["baseUrl"].as_str().filter(|b| !b.is_empty()).unwrap_or(url).to_string();

@@ -1,0 +1,8 @@
+<!doctype html>
+<title>Saved data test</title>
+<embed src="save.swf" type="application/x-shockwave-flash" width="400" height="300" allowScriptAccess="always">
+<pre id="log"></pre>
+<p>Reload the page: "saved before" should go up by one each time.</p>
+<script>
+  function pageGot(message) { document.getElementById('log').textContent += message + '\n'; }
+</script>
