@@ -25,13 +25,18 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
-    GetAppContainerFolderPath,
+    GetAppContainerFolderPath, GetAppContainerRegistryLocation,
 };
 use windows_sys::Win32::Security::{
     CreateWellKnownSid, FreeSid, WinCapabilityInternetClientSid,
-    WinCapabilityPrivateNetworkClientServerSid, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+    WinCapabilityPrivateNetworkClientServerSid, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+    SID_AND_ATTRIBUTES,
 };
+use windows_sys::Win32::Storage::FileSystem::CreateFileW;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::LibraryLoader::*;
+use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_READWRITE};
+use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::*;
 
 use crate::protocol;
@@ -53,6 +58,139 @@ pub fn run(first: &Value) -> Option<Result<(), String>> {
     }
     // Never fall back to running without the restriction.
     Some(serve(first).map_err(|e| format!("Could not block file reading: {e}")))
+}
+
+/// Whether this process is the one inside the container.
+pub fn contained() -> bool {
+    std::env::var_os(MARKER).is_some()
+}
+
+/// Point `HKEY_CURRENT_USER` at the registry Windows keeps for the container.
+/// Compiled Silverlight apps need to create their settings key, and are halted
+/// when the user's own registry refuses.
+pub fn use_private_registry() -> io::Result<()> {
+    let check = |status: u32| match status {
+        0 => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    };
+    unsafe {
+        let mut own: HKEY = null_mut();
+        let result = GetAppContainerRegistryLocation(KEY_ALL_ACCESS, &mut own);
+        if result < 0 {
+            return Err(io::Error::other(format!("the container has no registry ({result:#x})")));
+        }
+        let name = wide("FlashInjector".as_ref());
+        let mut key: HKEY = null_mut();
+        let created = RegCreateKeyExW(
+            own,
+            name.as_ptr(),
+            0,
+            null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_ALL_ACCESS,
+            null(),
+            &mut key,
+            null_mut(),
+        );
+        RegCloseKey(own);
+        check(created)?;
+        check(RegOverridePredefKey(HKEY_CURRENT_USER, key))
+    }
+}
+
+type OpenFile = unsafe extern "system" fn(
+    *const u16,
+    u32,
+    u32,
+    *const SECURITY_ATTRIBUTES,
+    u32,
+    u32,
+    HANDLE,
+) -> HANDLE;
+
+/// `CreateFileW` as .NET sees it in a contained process: Silverlight's
+/// developer resource files do not exist.
+unsafe extern "system" fn open_without_developer_resources(
+    name: *const u16,
+    access: u32,
+    share: u32,
+    security: *const SECURITY_ATTRIBUTES,
+    disposition: u32,
+    flags: u32,
+    template: HANDLE,
+) -> HANDLE {
+    unsafe {
+        if !name.is_null() {
+            let length = (0..).take_while(|&i| *name.add(i) != 0).count();
+            let name = String::from_utf16_lossy(std::slice::from_raw_parts(name, length));
+            if name.to_ascii_lowercase().ends_with(".debug.resources.dll") {
+                SetLastError(ERROR_FILE_NOT_FOUND);
+                return INVALID_HANDLE_VALUE;
+            }
+        }
+        CreateFileW(name, access, share, security, disposition, flags, template)
+    }
+}
+
+/// The Developer version of Silverlight reads the text of .NET's errors from
+/// `*.debug.resources.dll`. Loading those is refused inside a container, which
+/// halts any compiled app, so report them as missing: .NET then uses the text
+/// built into it, as the ordinary version of Silverlight does.
+pub fn hide_developer_resources(plugin: &Path) -> io::Result<()> {
+    let runtime = plugin.with_file_name("coreclr.dll");
+    if !runtime.with_file_name("mscorrc.debug.dll").exists() {
+        return Ok(()); // the ordinary version
+    }
+    let runtime = wide(runtime.as_os_str());
+    let create = wide("kernel32.dll".as_ref());
+    let base_library = wide("kernelbase.dll".as_ref());
+    unsafe {
+        // Loaded ahead of the plugin, which then finds it already patched.
+        let module = LoadLibraryExW(runtime.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
+        if module.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let targets = [create, base_library].map(|library| {
+            GetProcAddress(GetModuleHandleW(library.as_ptr()), c"CreateFileW".as_ptr().cast())
+                .map_or(0, |f| f as usize)
+        });
+        if replace_imports(module.cast(), &targets, open_without_developer_resources as OpenFile as usize)? == 0 {
+            return Err(io::Error::other("Silverlight's runtime could not be adjusted"));
+        }
+    }
+    Ok(())
+}
+
+/// Point every import of the loaded `module` that leads to one of `targets`
+/// at `replacement`, and say how many there were.
+unsafe fn replace_imports(module: *const u8, targets: &[usize], replacement: usize) -> io::Result<usize> {
+    unsafe {
+        let u32_at = |offset: usize| module.add(offset).cast::<u32>().read_unaligned() as usize;
+        let optional = u32_at(0x3c) + 24;
+        // The import table is the second data directory, after a header whose
+        // length differs between 32 and 64 bits.
+        let directories = if cfg!(target_pointer_width = "64") { 112 } else { 96 };
+        let mut descriptor = u32_at(optional + directories + 8);
+        let mut replaced = 0;
+        while descriptor != 0 && u32_at(descriptor + 16) != 0 {
+            let mut entry = module.add(u32_at(descriptor + 16)).cast::<usize>().cast_mut();
+            while *entry != 0 {
+                if targets.contains(&*entry) {
+                    let size = mem::size_of::<usize>();
+                    let mut old = 0;
+                    if VirtualProtect(entry.cast(), size, PAGE_READWRITE, &mut old) == FALSE {
+                        return Err(io::Error::last_os_error());
+                    }
+                    entry.write(replacement);
+                    VirtualProtect(entry.cast(), size, old, &mut old);
+                    replaced += 1;
+                }
+                entry = entry.add(1);
+            }
+            descriptor += 20;
+        }
+        Ok(replaced)
+    }
 }
 
 fn serve(first: &Value) -> io::Result<()> {

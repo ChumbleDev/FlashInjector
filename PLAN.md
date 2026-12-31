@@ -159,8 +159,14 @@ shows what the ordinary sandbox allows.
 - With reading blocked, the host grants the container read access to
   `%LOCALAPPDATA%\FlashInjector\sandbox` and copies there what it must read. Saves live in the
   container's own folder, separate from the ordinary ones.
-- Known not to work with reading blocked: compiled Silverlight apps (`.xap`; blank, XAML works),
-  saving in NPAPI Flash, and content that loads other files from disk.
+- Compiled Silverlight apps (`.xap`) need two adjustments inside the container. The player points
+  `HKEY_CURRENT_USER` at the container's private registry, because Silverlight's settings key
+  cannot be created otherwise. With the Developer version of Silverlight it also hides the
+  `*.debug.resources.dll` files from .NET, which is refused when loading them and then halts the
+  app; error messages fall back to the ones built into .NET. The ordinary version of Silverlight
+  has no such files and has not been tried.
+- Known not to work with reading blocked: saving in NPAPI Flash, and content that loads other
+  files from disk.
 - Expected to fail when sandboxed, not tested: saving a download, pasting into content.
   Camera, microphone, fullscreen and Silverlight storage are untested.
 

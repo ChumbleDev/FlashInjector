@@ -69,6 +69,13 @@ pub fn run(plugin: &Path, open: &Value) -> Result<(), String> {
             .map_err(|e| format!("Could not prepare Flash's data folder: {e}"))?;
     }
 
+    #[cfg(windows)]
+    if silverlight && crate::contain::contained() {
+        crate::contain::use_private_registry()
+            .and_then(|()| crate::contain::hide_developer_resources(plugin))
+            .map_err(|e| format!("Could not prepare Silverlight for the container: {e}"))?;
+    }
+
     let plugin = Plugin::load(plugin)?;
     let mut instance = Instance::new(&plugin, mime, &params, width, height)?;
     let base = open["baseUrl"].as_str().filter(|b| !b.is_empty()).unwrap_or(url).to_string();
