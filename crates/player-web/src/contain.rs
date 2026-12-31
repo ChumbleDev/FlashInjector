@@ -2,12 +2,14 @@
 //! can only open what it has been granted. It uses two folders:
 //!
 //! - `%LOCALAPPDATA%\FlashInjector\sandbox`, granted read-only: a copy of the
-//!   player, any plugin kept in the user's profile, and the local file being
-//!   opened.
+//!   player and any plugin kept in the user's profile.
 //! - The container's own folder, which Windows makes writable for it: saved
 //!   data and temporary files. Saves made here are separate from those of the
 //!   ordinary sandbox. Do not grant the container access to that one instead:
 //!   doing so stops its low-integrity processes reading their subfolders.
+//!
+//! A movie opened from disk, and the files next to it, are handed in one at a
+//! time by the player outside; see [`crate::broker`].
 
 use std::ffi::OsString;
 use std::fs;
@@ -43,7 +45,7 @@ use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_READWRITE};
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::*;
 
-use crate::protocol;
+use crate::{broker, protocol};
 
 const PROFILE: &str = "FlashInjector.Plugin";
 /// Set for the contained player, so that it does not contain itself again.
@@ -323,15 +325,17 @@ fn serve(first: &Value) -> io::Result<()> {
             first["settings"]["flashPluginPath"] = Value::String(copy.to_string_lossy().into_owned());
         }
     }
-    if let Some(path) = first["url"].as_str().and_then(|u| url::Url::parse(u).ok()) {
-        if path.scheme() == "file" {
-            let path = path.to_file_path().map_err(|_| io::Error::other("bad file address"))?;
-            let copy = stage(&path, &readable.join("files"))?;
-            let url = url::Url::from_file_path(&copy).map_err(|_| io::Error::other("bad file path"))?;
-            first["url"] = Value::String(url.into());
-            first["baseUrl"] = first["url"].clone();
+    // A movie on disk stays where it is: it and the files next to it are
+    // opened out here and handed in as it asks for them.
+    let share = match first["url"].as_str().and_then(|u| url::Url::parse(u).ok()) {
+        Some(url) if url.scheme() == "file" => {
+            let path = url.to_file_path().map_err(|_| io::Error::other("bad file address"))?;
+            Some(broker::Share::new(&path)?)
         }
-    }
+        _ => None,
+    };
+    // Earlier versions left copies of opened movies here.
+    let _ = fs::remove_dir_all(readable.join("files"));
     let host = stage(&host, &readable)?;
 
     std::env::set_var(MARKER, "1");
@@ -340,7 +344,27 @@ fn serve(first: &Value) -> io::Result<()> {
 
     let (their_input, mut to_child) = io::pipe()?;
     let (mut from_child, their_output) = io::pipe()?;
-    let child = container.spawn(&host, &their_input.into(), &their_output.into())?;
+    let (their_input, their_output): (OwnedHandle, OwnedHandle) = (their_input.into(), their_output.into());
+    let mut handles = vec![their_input, their_output];
+    let mut asked = None;
+    if share.is_some() {
+        let (from_player, their_request) = io::pipe()?;
+        let (their_answer, to_player) = io::pipe()?;
+        let (request, answer): (OwnedHandle, OwnedHandle) = (their_request.into(), their_answer.into());
+        std::env::set_var(
+            broker::PIPES,
+            format!("{}:{}", request.as_raw_handle() as usize, answer.as_raw_handle() as usize),
+        );
+        handles.extend([request, answer]);
+        asked = Some((from_player, to_player));
+    }
+    let child = container.spawn(&host, &handles)?;
+    // Keep none of the player's ends, so that its exit closes the pipes.
+    drop(handles);
+    if let (Some(share), Some((from_player, to_player))) = (share, asked) {
+        let player = child.try_clone()?;
+        std::thread::spawn(move || share.answer(from_player, to_player, &player));
+    }
 
     let payload = first.to_string().into_bytes();
     to_child.write_all(&(payload.len() as u32).to_ne_bytes())?;
@@ -455,9 +479,10 @@ impl Container {
         }
     }
 
-    /// Start `program` in the container with the given standard handles. It may
-    /// use the network, though not reach this computer's own addresses.
-    fn spawn(&self, program: &Path, input: &OwnedHandle, output: &OwnedHandle) -> io::Result<OwnedHandle> {
+    /// Start `program` in the container, inheriting `inherited`: its standard
+    /// input and output, then any others. It may use the network, though not
+    /// reach this computer's own addresses.
+    fn spawn(&self, program: &Path, inherited: &[OwnedHandle]) -> io::Result<OwnedHandle> {
         const SE_GROUP_ENABLED: u32 = 4;
         unsafe {
             let mut sids = [[0u64; 9]; 2];
@@ -480,8 +505,8 @@ impl Container {
                 Reserved: 0,
             };
 
-            let handles = [input.as_raw_handle() as HANDLE, output.as_raw_handle() as HANDLE];
-            for handle in handles {
+            let handles: Vec<HANDLE> = inherited.iter().map(|h| h.as_raw_handle() as HANDLE).collect();
+            for &handle in &handles {
                 if SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == FALSE {
                     return Err(io::Error::last_os_error());
                 }
@@ -498,7 +523,7 @@ impl Container {
                 UpdateProcThreadAttribute(list, 0, attribute as usize, value, size, null_mut(), null()) != FALSE
             };
             if !set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, (&raw const security).cast(), mem::size_of_val(&security))
-                || !set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_ptr().cast(), mem::size_of_val(&handles))
+                || !set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_ptr().cast(), mem::size_of_val(handles.as_slice()))
             {
                 return Err(io::Error::last_os_error());
             }
@@ -568,8 +593,9 @@ mod tests {
         let (mut from_child, their_output) = io::pipe().unwrap();
         let their_output: OwnedHandle = their_output.into();
         let their_input: OwnedHandle = their_input.into();
-        let child = container.spawn(&probe, &their_input, &their_output);
-        drop(their_output);
+        let handles = [their_input, their_output];
+        let child = container.spawn(&probe, &handles);
+        drop(handles);
         let mut report = String::new();
         if let Ok(child) = &child {
             from_child.read_to_string(&mut report).unwrap();

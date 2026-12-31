@@ -246,6 +246,12 @@ function getFlashParams(elem) {
   return null;
 }
 
+/** What relative file names in a movie are resolved against. The built-in
+ * player sets its own: the movie's folder, rather than the player's page. */
+function documentBase() {
+  return window.flashInjectorBase || document.baseURI;
+}
+
 /**
  * Convert parsed <object>/<embed> params into DidCreate argn/argv pairs.
  */
@@ -272,7 +278,7 @@ function buildDidCreateArgs(params, swfUrl) {
   push("data", swfUrl);
   // Flash uses the "base" param to resolve relative URLs internally.
   // Without it, it falls back to loaderInfo.url (the SWF origin).
-  push("base", document.baseURI);
+  push("base", documentBase());
 
   return args;
 }
@@ -1123,7 +1129,7 @@ class FlashInstance {
       instanceId: this.instanceId,
       url: this.swfUrl,
       mime: this.mime,
-      baseUrl: document.baseURI,
+      baseUrl: documentBase(),
       args: this.didCreateArgs,
       width: this.origWidth,
       height: this.origHeight,
@@ -3205,7 +3211,7 @@ async function handleScriptRequest(req, port) {
   }
 
   if (op === "getDocumentBaseUrl") {
-    sendScriptResponse(port, id, { type: "string", v: document.baseURI || window.location.href });
+    sendScriptResponse(port, id, { type: "string", v: documentBase() || window.location.href });
     return;
   }
 

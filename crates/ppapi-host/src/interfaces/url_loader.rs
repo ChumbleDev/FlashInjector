@@ -143,6 +143,14 @@ fn is_http_url_blocked(url: &str, host: &str) -> bool {
     }
 }
 
+/// Opens local files that this process is not allowed to open itself. Set by
+/// a contained player, which has to ask the player outside for them.
+pub static LOCAL_OPENER: OnceLock<fn(&str) -> std::io::Result<std::fs::File>> = OnceLock::new();
+
+fn open_local(path: &str) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path).or_else(|error| LOCAL_OPENER.get().map_or(Err(error), |open| open(path)))
+}
+
 /// Fetch a whole http, https or file URL, under the same sandbox and rewrite
 /// rules as requests made by a plugin. For hosts that are not PPAPI.
 pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
@@ -247,7 +255,7 @@ fn perform_url_open(
     };
     let path = decoded.as_str();
 
-    if let Ok(file) = std::fs::File::open(path) {
+    if let Ok(file) = open_local(path) {
         let meta = file.metadata().ok();
         let len = meta.as_ref().map(|m| m.len() as i64);
         let content_type = if path.to_ascii_lowercase().ends_with(".swf") {

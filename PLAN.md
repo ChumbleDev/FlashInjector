@@ -168,7 +168,11 @@ shows what the ordinary sandbox allows.
 - NPAPI Flash asks about the drive and the folders above its own before saving, which a
   container may not open. The player answers those two questions for it, and only for the
   drive and folders that lead to its own saved data. `test/save.html` checks saving.
-- Known not to work with reading blocked: content that loads other files from disk.
+- A movie opened from disk can load the files in its folder and below. With reading
+  blocked, the player outside the container opens each one and hands in a read-only
+  handle (`broker.rs`). A drive, the user profile and folders such as Downloads,
+  Documents and Desktop are not shared, only the movie itself: put a game in its own
+  folder. `test/files.swf` checks loading.
 - Expected to fail when sandboxed, not tested: saving a download, pasting into content.
   Camera, microphone, fullscreen and Silverlight storage are untested.
 

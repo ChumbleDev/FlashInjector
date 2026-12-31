@@ -43,6 +43,8 @@
     hint.textContent = "That is not a link or a full file path: " + src;
     return;
   }
+  // A movie opened here expects its other files next to it, not next to this page.
+  window.flashInjectorBase = new URL(".", url).href;
   const embed = document.createElement("embed");
   embed.type = "application/x-shockwave-flash";
   embed.setAttribute("src", url);

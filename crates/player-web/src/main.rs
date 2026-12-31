@@ -42,6 +42,8 @@ mod qoi_encode;
 #[cfg(windows)]
 mod contain;
 #[cfg(windows)]
+mod broker;
+#[cfg(windows)]
 mod relay;
 mod script_bridge;
 
@@ -140,7 +142,12 @@ fn main() {
                 let _ = protocol::send_host_message(&protocol::HostMessage::Error(&error));
                 return;
             }
-            None => *FIRST_COMMAND.lock() = Some(first),
+            None => {
+                if contain::contained() {
+                    broker::connect();
+                }
+                *FIRST_COMMAND.lock() = Some(first)
+            }
         }
     } else {
         return;
